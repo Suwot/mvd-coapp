@@ -9,17 +9,6 @@ const fs = require('fs');
 const path = require('path');
 
 // Configuration & Constants
-const ARTIFACT_MAPPING = {
-  'mvdcoapp-mac-arm64.dmg': 'https://github.com/suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac-arm64.dmg',
-  'mvdcoapp-mac-x64.dmg': 'https://github.com/suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac-x64.dmg',
-  'mvdcoapp-mac10-x64.dmg': 'https://github.com/suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac10-x64.dmg',
-  'mvdcoapp-win-x64.exe': 'https://github.com/suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-x64.exe',
-  'mvdcoapp-win-arm64.exe': 'https://github.com/suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-arm64.exe',
-  'mvdcoapp-win7-x64.exe': 'https://github.com/suwot/mvd-coapp/releases/latest/download/mvdcoapp-win7-x64.exe',
-  'mvdcoapp-linux-x64.tar.gz': 'https://github.com/suwot/mvd-coapp/releases/latest/download/mvdcoapp-linux-x64.tar.gz',
-  'mvdcoapp-linux-arm64.tar.gz': 'https://github.com/suwot/mvd-coapp/releases/latest/download/mvdcoapp-linux-arm64.tar.gz',
-};
-
 const VT_BASE_URL = 'https://www.virustotal.com/api/v3';
 const MAX_RETRIES = 3;
 const RETRY_DELAY = 2000;
@@ -159,13 +148,8 @@ async function triggerAnalysis(downloadUrl, urlId) {
 /**
  * Main logic for a single artifact
  */
-async function processArtifact(filename) {
-  const downloadUrl = ARTIFACT_MAPPING[filename];
-  if (!downloadUrl) {
-    console.warn(`[WARN] No URL mapping for ${filename}, skipping.`);
-    return null;
-  }
-
+async function processArtifact(filename, repo) {
+  const downloadUrl = `https://github.com/${repo}/releases/latest/download/${filename}`;
   const urlId = computeUrlId(downloadUrl);
   console.log(`VT: ${filename}`);
   console.log(`  url: ${downloadUrl}`);
@@ -205,9 +189,9 @@ async function main() {
     process.exit(1);
   }
 
-  const files = fs.readdirSync(DIST_DIR).filter(f => 
-    f.endsWith('.dmg') || f.endsWith('.exe') || f.endsWith('.tar.gz')
-  );
+  const { releaseFiles } = require('./verify');
+  const repo = process.env.RELEASE_REPO || 'suwot/mvd-coapp';
+  const files = releaseFiles.filter(file => file !== 'install.sh' && fs.existsSync(path.join(DIST_DIR, file)));
 
   if (files.length === 0) {
     console.warn('[WARN] No artifacts found in dist/ to scan.');
@@ -220,7 +204,7 @@ async function main() {
   let failCount = 0;
 
   for (const file of files) {
-    const success = await processArtifact(file);
+    const success = await processArtifact(file, repo);
     if (success) successCount++;
     else if (success === false) failCount++;
     console.log(''); // spacer

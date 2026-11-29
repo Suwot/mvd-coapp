@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawnSync } = require('node:child_process');
 const { EventEmitter, once } = require('node:events');
 const fs = require('node:fs/promises');
 const http = require('node:http');
@@ -7,6 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { build } = require('esbuild');
+const { setTimeout: delay } = require('node:timers/promises');
+const { nativeHost } = require('./fixtures/native-host');
 
 test('native host preserves destinations and owns tool lifetimes', { timeout: 30000 }, async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mvd-coapp-test-'));
@@ -46,7 +48,7 @@ test('native host preserves destinations and owns tool lifetimes', { timeout: 30
             response.writeHead(403, { 'x-fixture': 'blocked', 'set-cookie': 'fixture-response=secret' }).end();
         } else if (request.url === '/broken') {
             response.writeHead(200, { 'content-length': 100 }).write('truncated');
-            setTimeout(() => response.destroy(), 25);
+            hosted.emit('broken-response', response);
         } else if (request.url === '/pause') {
             response.writeHead(200, { 'content-length': 8 }).flushHeaders();
             hosted.emit('response', response);
@@ -78,45 +80,21 @@ test('native host preserves destinations and owns tool lifetimes', { timeout: 30
     }
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
     const redirectUrl = `http://127.0.0.1:${redirectTarget.address().port}`;
-    const hostArgs = packaged ? [] : [entry];
-    hostArgs.push('chrome-extension://kjinbaahkmjgkkedfdgpkkelehofieke/');
-    const host = spawn(hostBinary, hostArgs, {
-        env: { ...process.env, TMPDIR: tempDir, TMP: tempDir, TEMP: tempDir }, stdio: ['pipe', 'pipe', 'inherit']
-    });
-    const exited = once(host, 'exit');
+    const env = { ...process.env, TMPDIR: tempDir, TMP: tempDir, TEMP: tempDir, XDG_CACHE_HOME: tempDir };
+    delete env.APP_VERSION;
+    delete env.PKG_EXECPATH;
+    const { child: host, events, ready, exited, request: send } = nativeHost(hostBinary, packaged ? [] : [entry], env);
+    events.on('download-progress', message => hosted.emit('download-progress', message));
     t.after(async () => {
         if (host.exitCode === null && host.signalCode === null) host.kill();
         await exited;
     });
-
-    let buffer = Buffer.alloc(0);
-    const pending = new Map();
-    host.stdout.on('data', chunk => {
-        buffer = Buffer.concat([buffer, chunk]);
-        while (buffer.length >= 4) {
-            const size = buffer.readUInt32LE();
-            assert.ok(size <= 1024 * 1024, 'frame fits the browser limit');
-            if (buffer.length < 4 + size) return;
-            const result = JSON.parse(buffer.subarray(4, 4 + size).toString());
-            buffer = buffer.subarray(4 + size);
-            pending.get(result.id)?.(result);
-            pending.delete(result.id);
-            if (result.command) hosted.emit(result.command, result);
-        }
-    });
-
-    let sequence = 0;
-    function send(request) {
-        const id = String(++sequence);
-        const body = Buffer.from(JSON.stringify({ ...request, id }));
-        const frame = Buffer.alloc(4 + body.length);
-        frame.writeUInt32LE(body.length);
-        body.copy(frame, 4);
-        return new Promise(resolve => {
-            pending.set(id, resolve);
-            host.stdin.write(frame);
-        });
-    }
+    const connection = await ready;
+    assert.equal(connection.success, true);
+    assert.equal(connection.platform, process.platform);
+    assert.equal(connection.arch, process.arch);
+    assert.equal(connection.version, require('../package.json').version);
+    assert.ok(connection.capabilities.includes('download-v2'));
 
     const filename = 'fixture.mp4';
     const target = path.join(dir, filename);
@@ -130,9 +108,29 @@ test('native host preserves destinations and owns tool lifetimes', { timeout: 30
     assert.equal(blocked.httpStatus, 403);
     assert.equal(blocked.responseHeaders['x-fixture'], 'blocked');
     assert.equal(await fs.readFile(target, 'utf8'), 'previous');
-    assert.equal((await download('/broken')).success, false);
-    assert.equal(await fs.readFile(target, 'utf8'), 'truncated');
-    assert.equal((await download('/broken', { filename: 'new.mp4', allowOverwrite: false })).success, false);
+    for (const [name, allowOverwrite] of [[filename, true], ['new.mp4', false]]) {
+        const started = once(hosted, 'broken-response');
+        const interrupted = download('/broken', { filename: name, allowOverwrite });
+        const [response] = await started;
+        try {
+            // Disconnect after the bytes reached disk so this exercises post-open failure.
+            const output = path.join(dir, name);
+            const deadline = Date.now() + 3000;
+            let bytes;
+            do {
+                bytes = await fs.readFile(output, 'utf8').catch(error => {
+                    if (error.code !== 'ENOENT') throw error;
+                    return '';
+                });
+                if (bytes !== 'truncated') await delay(10);
+            } while (bytes !== 'truncated' && Date.now() < deadline);
+            assert.equal(bytes, 'truncated');
+        } finally {
+            response.destroy();
+        }
+        assert.equal((await interrupted).success, false);
+        if (allowOverwrite) assert.equal(await fs.readFile(target, 'utf8'), 'truncated');
+    }
     await assert.rejects(fs.access(path.join(dir, 'new.mp4')), { code: 'ENOENT' });
     await fs.writeFile(target, 'previous');
     assert.equal((await download('/range-partial')).httpStatus, 206);
@@ -182,8 +180,8 @@ test('native host preserves destinations and owns tool lifetimes', { timeout: 30
     assert.equal(await fs.readFile(target, 'utf8'), 'same');
     assert.equal((await download('/redirect', { headers })).success, true);
     assert.equal(await fs.readFile(target, 'utf8'), 'redirected');
-    const tempName = process.platform === 'linux' ? `mvdcoapp-${process.getuid()}` : 'mvdcoapp';
-    const logPath = path.join(tempDir, tempName, 'mvdcoapp.log');
+    const logPath = connection.logFile;
+    assert.ok(path.relative(await fs.realpath(tempDir), logPath).split(path.sep)[0] !== '..');
     const log = await fs.readFile(logPath, 'utf8');
     assert.ok(log.includes('fixture-request-secret'));
     assert.ok(log.includes('fixture-response=secret'));
@@ -265,9 +263,11 @@ test('native host preserves destinations and owns tool lifetimes', { timeout: 30
 const fs = require('fs');
 const http = require('http');
 const [mode, argument] = process.argv.slice(2);
-if (mode === 'output' || mode === 'escaped') {
-    const byte = mode === 'escaped' ? 0 : 65;
-    process.stdout.write(Buffer.alloc(192 * 1024, byte));
+if (mode === 'output') {
+    const size = Number(argument) * 1024;
+    process.stdout.write('a'.repeat(128 * 1024 - 3) + 'é' + 'm'.repeat(size - 128 * 1024) + 'z');
+} else if (mode === 'escaped') {
+    process.stdout.write(Buffer.alloc(192 * 1024));
 } else if (mode === 'preview') {
     fs.writeFileSync(process.argv.at(-1), argument);
     console.log(process.argv.at(-1));
@@ -293,9 +293,18 @@ if (mode === 'output' || mode === 'escaped') {
 }
 `, { mode: 0o755 });
         const tool = (args, options = {}) => send({ command: 'runTool', tool: 'ffmpeg', args, ...options });
-        const output = await tool(['output']);
-        assert.equal(output.stdout, 'A'.repeat(192 * 1024));
-        assert.equal(output.stdoutTruncated, false);
+        for (const sizeKiB of [128, 192, 256, 513]) {
+            const output = await tool(['output', String(sizeKiB)]);
+            const size = sizeKiB * 1024;
+            const boundary = 128 * 1024;
+            const expected = Buffer.from('a'.repeat(boundary - 3) + 'é' + 'm'.repeat(size - boundary) + 'z');
+            assert.equal(output.stdoutTotalSize, size);
+            assert.equal(output.stdoutTruncated, sizeKiB > 256);
+            const text = sizeKiB > 256
+                ? expected.subarray(0, boundary).toString() + '\n...[truncated ' + (size - 2 * boundary) + ' bytes]...\n' + expected.subarray(-boundary).toString()
+                : expected.toString();
+            assert.ok(output.stdout === text, 'retained output at ' + sizeKiB + ' KiB');
+        }
         const omitted = await tool(['escaped']);
         assert.equal(omitted.success, true);
         assert.equal(omitted.stdoutTotalSize, 192 * 1024);
@@ -322,9 +331,8 @@ if (mode === 'output' || mode === 'escaped') {
         assert.equal(delayed.key, 'ETIMEDOUT');
         assert.ok(delayed.stdout.endsWith('#EXTM3U fixture'));
         const diagnostic = await fs.readFile(logPath, 'utf8');
-        assert.ok(diagnostic.includes('[Tools] Executing:'));
-        assert.ok(diagnostic.includes('[Tools] Serving inline hls manifest'));
-        assert.ok(diagnostic.includes('[embedded preview,'));
+        assert.ok(diagnostic.includes('#EXTM3U fixture'));
+        assert.ok(!diagnostic.includes(first.data.previewUrl), 'binary previews stay out of local logs');
         assert.throws(() => process.kill(Number(delayed.stdout.split('\n')[0]), 0), { code: 'ESRCH' });
 
         const stubbornPid = path.join(dir, 'stubborn.pid');
@@ -342,7 +350,8 @@ if (mode === 'output' || mode === 'escaped') {
 
     // An invalid command must not release the still-running valid command on EOF.
     const draining = once(hosted, 'response');
-    void download('/pause', { filename: 'drained.mp4', allowOverwrite: false });
+    const unanswered = assert.rejects(download('/pause', { filename: 'drained.mp4', allowOverwrite: false }),
+        /Native host exited before replying/);
     const [response] = await draining;
     assert.equal((await send({ command: 'direct-download' })).key, 'EINVAL');
     host.stdin.end();
@@ -350,5 +359,6 @@ if (mode === 'output' || mode === 'escaped') {
     assert.equal(host.exitCode, null);
     response.end('partrest');
     assert.deepEqual(await exited, [0, null]);
+    await unanswered;
     assert.equal(await fs.readFile(path.join(dir, 'drained.mp4'), 'utf8'), 'partrest');
 });

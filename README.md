@@ -1,116 +1,358 @@
+<div align="center">
+
 # MAX Video Downloader – CoApp
 
-Companion application for the MAX Video Downloader browser extension. Solo-developed and maintained to outperform all current market alternatives.
+Native companion application for MAX Video Downloader.<br>
+Powered by FFmpeg. Available for macOS, Windows and Linux.
 
-- Downloads both HLS and DASH streams 
-- Records live streams
-- Extracts audio / subs from source
-- Muxes multiple tracks into one file
-- Handles encrypted streams (non-DRM)
-- 100% local processing, no payments, accounts or whatever
+[![Download CoApp](https://img.shields.io/badge/Download_CoApp-238636?style=for-the-badge&logo=github&logoColor=white)](https://github.com/Suwot/mvd-coapp/releases/latest)
+[![Install Extension](https://img.shields.io/badge/Install_Extension-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/max-video-downloader-%E2%80%93-do/kjinbaahkmjgkkedfdgpkkelehofieke?utm_source=github&utm_medium=readme)
 
-You'll love it.
+[![Release](https://img.shields.io/github/v/release/Suwot/mvd-coapp)](https://github.com/Suwot/mvd-coapp/releases)
+![Downloads](https://img.shields.io/github/downloads/Suwot/mvd-coapp/total)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue)](LICENSE.txt)
 
----
+[Overview](#overview) · [Installation](#installation) · [Architecture](#architecture) · [Development](#development) · [License](#license)
+
+</div>
+
+## Overview
+
+CoApp extends the capabilities of the MAX Video Downloader browser extension by providing native media processing and direct access to the local filesystem.
+
+- Download HLS, MPEG-DASH and direct media files.
+- Record live streams.
+- Extract video, audio and subtitle tracks.
+- Combine multiple tracks into a single media file.
+- Process encrypted streams without DRM.
+- Save media directly to your chosen destination.
+
+All media processing takes place locally on your computer. CoApp itself does not require an account, subscription or remote processing service.
+
+CoApp is an optional companion application, not a standalone video downloader. It communicates with the browser extension through Chrome's native messaging interface.
 
 ## Installation
 
-### Step 1: Install Browser Extension
+Install the [MAX Video Downloader browser extension](https://chromewebstore.google.com/detail/max-video-downloader-%E2%80%93-do/kjinbaahkmjgkkedfdgpkkelehofieke?utm_source=github&utm_medium=readme), then download CoApp for your operating system and processor.
 
-<table>
-<tr>
-<td align="center" width="200">
-<img src="https://raw.githubusercontent.com/alrra/browser-logos/master/src/chrome/chrome_48x48.png" width="48" height="48" alt="Chrome"><br>
-<strong>Chrome Web Store</strong><br>
-<a href="https://chromewebstore.google.com/detail/max-video-downloader-%E2%80%93-do/kjinbaahkmjgkkedfdgpkkelehofieke?utm_source=github&utm_medium=readme">
-<img src="https://img.shields.io/badge/INSTALL_NOW-4285F4?style=for-the-badge&logo=google-chrome&logoColor=white" alt="Install">
-</a>
-</td>
-<td align="center" width="200">
-<img src="https://raw.githubusercontent.com/alrra/browser-logos/master/src/edge/edge_48x48.png" width="48" height="48" alt="Edge"><br>
-<strong>Edge Add-ons</strong><br>
-<img src="https://img.shields.io/badge/COMING_SOON-cccccc?style=for-the-badge&logo=microsoft-edge&logoColor=999999" alt="Coming Soon">
-</td>
-<td align="center" width="200">
-<img src="https://raw.githubusercontent.com/alrra/browser-logos/master/src/firefox/firefox_48x48.png" width="48" height="48" alt="Firefox"><br>
-<strong>Firefox Add-ons</strong><br>
-<img src="https://img.shields.io/badge/COMING_SOON-cccccc?style=for-the-badge&logo=firefox&logoColor=999999" alt="Coming Soon">
-</td>
-</tr>
-</table>
+Prebuilt packages include everything required for native media processing. No separate Node.js or FFmpeg installation is necessary.
 
-### Step 2: Install CoApp
+| Platform | System requirements | Download |
+| :--- | :--- | :--- |
+| **macOS** – Apple Silicon | macOS 11+ | [DMG](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac-arm64.dmg) |
+| **macOS** – Intel | macOS 10.15+ | [DMG](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac-x64.dmg) |
+| **macOS** – Intel Legacy | macOS 10.10 target¹ | [DMG](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac10-x64.dmg) |
+| **Windows** – x64 | Windows 10+ | [EXE](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-x64.exe) |
+| **Windows** – ARM64 | Windows 10+ | [EXE](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-arm64.exe) |
+| **Windows** – Legacy x64 | Windows 7 SP1 + UCRT² | [EXE](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win7-x64.exe) |
+| **Linux** – x64 | glibc 2.17+ | [TAR.GZ](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-linux-x64.tar.gz) |
+| **Linux** – ARM64 | glibc 2.28+ | [TAR.GZ](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-linux-arm64.tar.gz) |
 
-#### macOS
-*   **Apple Silicon (M1-M4)**: [Download DMG](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac-arm64.dmg) — macOS 11+
-*   **Intel x64**: [Download DMG](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac-x64.dmg) — macOS 10.15+
-*   **Legacy Intel**: [Download DMG](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac10-x64.dmg) — macOS 10.10+
+¹ The legacy Intel package targets macOS 10.10, but the bundled FFmpeg requires the Swift CoreMedia runtime. Compatibility with a stock macOS 10.10 installation remains unverified.
 
-**Run this command in Terminal after moving the app to Applications:**
+² Windows 7 SP1 requires the [Universal C Runtime update](https://support.microsoft.com/en-us/help/2999226).
+
+### macOS
+
+Open the downloaded DMG and move `mvdcoapp.app` to Applications.
+
+The application uses ad-hoc signing. After downloading the official package, run the following command in Terminal to remove its quarantine attribute and launch it:
+
 ```bash
 xattr -dr com.apple.quarantine "/Applications/mvdcoapp.app" && open "/Applications/mvdcoapp.app"
 ```
 
-#### Windows
-*   **Windows x64**: [Download Installer](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-x64.exe) — Windows 10+
-*   **Windows ARM64**: [Download Installer](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-arm64.exe) — Windows 10+
-*   **Windows 7**: [Download Installer](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win7-x64.exe) — Windows 7 SP1 with the [Universal C Runtime update](https://support.microsoft.com/en-us/help/2999226)
+### Windows
 
-#### Linux
-**Either one-liner installation:**
+Run the downloaded EXE installer and follow the installation instructions.
+
+### Linux
+
+For automatic installation, run:
+
 ```bash
 curl -sSLf https://github.com/Suwot/mvd-coapp/releases/latest/download/install.sh | bash
 ```
-**Or manual packages:**
-*   **Linux x64**: [Download TAR.GZ](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-linux-x64.tar.gz) — glibc 2.17+
-*   **Linux ARM64**: [Download TAR.GZ](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-linux-arm64.tar.gz) — glibc 2.28+
+
+Alternatively, download and extract the appropriate TAR.GZ package and follow the included README.
+
+The installation script is available for inspection [here](resources/linux/install.sh).
+
+### Usage
+
+After installation, return to the browser extension. CoApp is launched automatically by the browser when native processing is required. You do not need to keep a separate application window open.
+
+Previous versions, installation packages and release checksums are available under [Releases](https://github.com/Suwot/mvd-coapp/releases).
 
 ---
 
-## For Developers
+## Architecture
 
-The CoApp is a Node.js-based native messaging host bundled with static FFmpeg and native filesystem helpers.
+The browser extension handles media detection, stream interpretation, FFmpeg command construction, download scheduling and the user interface.
 
-### Build Commands
-The `build-coapp.sh` script manages the lifecycle across 8 targets.
+CoApp handles native execution, process lifecycle, direct HTTP transfers and filesystem operations.
+
+```mermaid
+flowchart TD
+    A["MAX Video Downloader"]
+    B["CoApp · Native messaging host"]
+    C["FFmpeg"]
+    D["HTTP downloader"]
+    E["Native filesystem helpers"]
+    F["Local filesystem"]
+
+    A <-->|Commands, progress, results| B
+    B --> C
+    B --> D
+    B --> E
+    C --> F
+    D --> F
+    E --> F
+```
+
+CoApp is written in Node.js, bundled with esbuild and packaged into a standalone executable using Vercel `pkg`. Native helpers provide platform-specific functionality such as file selection and disk-space reporting.
+
+The extension and FFmpeg build infrastructure are maintained separately from this repository.
+
+## Development
+
+### Repository structure
+
+```text
+src/                 Native messaging host
+tools/               Native helpers and toolchain configuration
+resources/           Installer templates and platform resources
+scripts/             Target definitions, verification and release utilities
+tests/               Regression tests and reusable fixtures
+bin/                 Supplied FFmpeg binaries and cached native helpers
+build/               Generated native executables
+dist/                Generated distribution packages
+build-coapp.sh       Build, verification and release entry point
+```
+
+### Environment setup
+
+Source-level development requires Git, Node.js 22 or newer and npm. Native builds additionally require Bash and the appropriate platform toolchains.
 
 ```bash
-./build-coapp.sh build <target|all>
-./build-coapp.sh dist <target|all>
+git clone https://github.com/Suwot/mvd-coapp.git
+cd mvd-coapp
+npm ci
+npm test
+```
+
+The source-level test suite does not require FFmpeg, Docker or native compilers.
+
+### Native build requirements
+
+CoApp packages supplied FFmpeg binaries. It does not compile or download FFmpeg itself.
+
+Provide the customized FFmpeg executables for the targets you intend to build:
+
+```text
+bin/
+├── mac-arm64/ffmpeg
+├── mac-x64/ffmpeg
+├── win-arm64/ffmpeg.exe
+├── win-x64/ffmpeg.exe
+├── linux-arm64/ffmpeg
+└── linux-x64/ffmpeg
+```
+
+The legacy macOS and Windows targets share their FFmpeg inputs with the corresponding modern x64 targets.
+
+The supplied binaries must match the expected architecture, FFmpeg version and compatibility requirements. They are validated before packaging and remain unchanged during the build.
+
+Native helpers are compiled and cached automatically.
+
+The full cross-platform build environment is based on macOS with the required cross-compilation and packaging tools.
+
+| Platform | Build and verification tools | Distribution tools |
+| :--- | :--- | :--- |
+| macOS | Xcode Command Line Tools, `otool` | `create-dmg`, `hdiutil`, `plutil`, `codesign` |
+| Windows | LLVM-MinGW/UCRT, `llvm-readobj` | NSIS (`makensis`) with UAC plugin, `7zz` |
+| Linux | Docker, GNU `readelf` | `tar` |
+
+All native builds also require the `file` utility.
+
+<details>
+<summary>Toolchain configuration</summary>
+
+| Environment variable | Description |
+| :--- | :--- |
+| `LLVM_MINGW_ROOT` | LLVM-MinGW installation directory. Default: `/opt/llvm-mingw`. |
+| `LLVM_READOBJ` | Override the Windows binary inspection executable. |
+| `READELF` | Override the ELF inspection executable, e.g. `greadelf` on macOS. |
+| `SEVEN_ZIP` | Override the NSIS extraction executable. |
+
+Linux helper compilation uses the repository's Docker recipes based on Oracle Linux 7/devtoolset-10 and Debian 10.
+
+Shared Intel macOS and Windows x64 helpers are compiled against the oldest compatibility baseline required by their consumers.
+
+Helper caches are invalidated automatically when relevant source files, toolchains, compiler flags, compatibility baselines or embedded Windows versions change.
+
+</details>
+
+### Commands
+
+All commands are executed from the repository root.
+
+| Command | Description |
+| :--- | :--- |
+| `npm test` | Run source-level regression and verification tests. |
+| `./build-coapp.sh build [target]` | Build and validate native executables. |
+| `./build-coapp.sh dist [target]` | Build and verify distribution packages. |
+| `./build-coapp.sh verify [target]` | Inspect existing distribution packages. |
+| `./build-coapp.sh publish` | Publish or replace verified GitHub release assets. |
+| `./build-coapp.sh scan` | Request VirusTotal reports for release URLs. |
+| `./build-coapp.sh --help` | Display available commands and targets. |
+
+The `build`, `dist` and `verify` commands accept any of the following targets, or `all` to process every target. Omitting the target selects the current operating system and architecture.
+
+| Target | Embedded Node.js | Compatibility baseline |
+| :--- | :--- | :--- |
+| `mac-arm64` | 18.5.0 | macOS 11 |
+| `mac-x64` | 18.5.0 | macOS 10.15 |
+| `mac10-x64` | 12.22.11 | macOS 10.10 target |
+| `win-arm64` | 18.5.0 | Windows 10 |
+| `win-x64` | 18.5.0 | Windows 10 |
+| `win7-x64` | 12.22.11 | Windows 7 SP1 + UCRT |
+| `linux-arm64` | 18.5.0 | glibc 2.28 |
+| `linux-x64` | 18.5.0 | glibc 2.17 |
+
+Target configuration is maintained in [`scripts/targets.json`](scripts/targets.json).
+
+For example, to build a Windows x64 installer:
+
+```bash
+./build-coapp.sh dist win-x64
+```
+
+Native executables are written to `build/<target>/`, and distribution packages to `dist/`.
+
+### Build verification
+
+The shared verifier checks executable formats, processor architectures, embedded runtime versions, FFmpeg identity, deployment targets, library dependencies, package contents and binary integrity.
+
+A native messaging handshake and real FFmpeg smoke test are performed when the packaged host can execute in the current environment.
+
+Static inspection and runtime execution are reported separately. Static checks do not establish runtime compatibility with every supported operating system.
+
+The known legacy Intel macOS Swift dependency is reported as a warning rather than a build failure.
+
+### Testing
+
+```bash
+npm test
+```
+
+The source-level suite covers native messaging, HTTP downloads, filesystem reservations, process lifecycle, diagnostics and release verification.
+
+<details>
+<summary>Packaged runtime and platform-specific tests</summary>
+
+#### Packaged runtime
+
+Run the regression suite against a built native host and its bundled FFmpeg:
+
+```bash
+MVD_TEST_COAPP="$PWD/build/mac-arm64/mvdcoapp" \
+MVD_TEST_FFMPEG="$PWD/build/mac-arm64/ffmpeg" \
+npm test
+```
+
+Adjust the executable paths for the selected platform.
+
+These tests exercise real FFmpeg execution, overwrite handling, direct output, recording and graceful Stop.
+
+#### Linux platform tests
+
+```bash
+MVD_TEST_LINUX_PLATFORM=1 \
+MVD_TEST_COAPP=/path/to/mvdcoapp \
+node --test tests/linux-platform.test.js
+```
+
+These fixtures cover installer behavior, desktop portals, filesystem operations and disk-space reporting.
+
+Run installer action tests as an ordinary user. Portal tests require `dbus-daemon`.
+
+Set `MVD_TEST_SYSTEM_INSTALL=1` only as root inside a disposable Linux environment to test system-wide registration and ordinary-user isolation.
+
+Native desktop interactions, including picker focus, confirmation and cancellation, require separate validation on the relevant desktop.
+
+</details>
+
+### Release workflow
+
+Build and verify the complete release set:
+
+```bash
+npm test
+./build-coapp.sh dist all
+```
+
+This produces all eight distribution packages, the Linux installation script, `CHECKSUMS.sha256` and a local release verification record.
+
+Inspect existing distributions without rebuilding:
+
+```bash
+./build-coapp.sh verify all
+```
+
+When available, the release record or checksum manifest is also checked.
+
+Publish the release:
+
+```bash
 ./build-coapp.sh publish
 ```
 
-**Supported Targets:**
-`win-x64`, `win-arm64`, `win7-x64`, `mac-x64`, `mac-arm64`, `mac10-x64`, `linux-x64`, `linux-arm64`
+Publication requires an authenticated GitHub CLI (`gh`), committed source code and a valid full release record. Existing assets for the same version can be replaced.
 
-### Technical Stack
-*   **Bundling**: ESBuild for transpilation and minification.
-*   **Packaging**: @yao-pkg/pkg for creating single-file binaries.
-*   **Helpers**: `mvd-diskspace` probes disk space. `mvd-fileui` owns native file dialogs on Windows and macOS. On macOS it runs the AppKit save and folder panels as an activatable accessory process and reports the selected path on stdout, or exits with code 1 on cancel.
-    Native helpers are copied from `bin/<platform>/` into `build/<target>/`. Delete a cached helper from `bin/` to force recompilation after a source change.
-    Both macOS x64 targets use helpers built for macOS 10.10. Both Windows x64 targets share the same Windows 7-compatible helpers. On macOS, regenerate Linux disk-space helpers inside the matching FFmpeg builder containers before running `./build-coapp.sh dist all`. Use the x86-64 legacy image with devtoolset-10 and the ARM64 Debian 10 image. The distribution command builds each target before packaging it and fails on missing or wrong-architecture binaries.
-*   **FFmpeg**: Static builds bundled for each platform to ensure zero-dependency operation.
+Run `dist all` again if relevant build inputs or release artifacts have changed. Building a single-target distribution invalidates the previous full release record.
 
-Funnel designed for building from macOS on ARM with full cross-platform parity.
+<details>
+<summary>Publication and VirusTotal configuration</summary>
 
-### Native worker contract
+| Environment variable | Description |
+| :--- | :--- |
+| `RELEASE_REPO` | Override the GitHub release repository. |
+| `VT_API_KEY` | VirusTotal API key. |
+| `SCAN_ON_PUBLISH` | Scan release URLs after publication. Default: `1`. Set to `0` to disable. |
 
-The browser extension selects media, builds FFmpeg arguments, and schedules work. **mvd-coapp** consumes those commands, executes them with the bundled tools, and returns the existing progress and completion messages.
+Variables can be supplied through the environment or a local `.env` file.
 
-CoApp reserves the destination before preparation, including directory aliases and case collisions. FFmpeg writes to the selected destination, using the extension’s overwrite authorization, so live output is visible during recording and graceful Stop finalizes that file. Direct HTTP downloads validate the response and wait for body data before opening an approved replacement. They request whole files and accept a 206 response only when its range covers the full representation and its body matches that range.
+VirusTotal scanning can also be invoked independently:
 
-Interactive Stop gives FFmpeg time to finalize output. Tool timeouts and explicit host shutdown wait for child termination before releasing staged input or reporting completion. Host replies stay within the native messaging frame limit.
+```bash
+./build-coapp.sh scan
+```
 
-Run `node --test tests/*.test.js` from the **mvd-coapp** repository root. Set `MVD_TEST_FFMPEG` to a bundled FFmpeg executable to verify recording Stop and replacement with real media. Set `MVD_TEST_COAPP` to a packaged host to run the same fixture against its embedded Node runtime.
+Never commit API keys or credentials.
 
-On Linux, the install notice defaults to OK and offers an explicit Uninstall choice. Closing the notice leaves browser registration in place. Uninstallation is also available through `mvdcoapp --uninstall`.
+</details>
 
-Persistent diagnostics are local and can include complete requests, FFmpeg arguments, credentials, URLs, and manifests. Logs rotate and omit repetitive progress and embedded preview bodies. POSIX log files are owner-only. Linux keeps logs and previews in a per-user directory, with Snap using its existing user cache. On Windows, log access follows the permissions of the user’s temporary directory. Extension feedback uses a separate payload.
+## Runtime behavior
 
----
+CoApp manages native process execution, download reservations, filesystem access, cancellation, timeouts and resource cleanup.
+
+FFmpeg writes directly to the selected destination, respecting the extension's overwrite authorization. Live recordings are visible on disk during execution, and graceful Stop allows FFmpeg to finalize the available output.
+
+Direct HTTP downloads validate the response and wait for incoming data before opening an approved replacement. Partial HTTP responses are accepted only when they represent the complete requested file.
+
+### Diagnostics and privacy
+
+Media processing and persistent diagnostic logging take place locally.
+
+Logs are rotated and restricted to the local user account where supported by the operating system. Local logs are not automatically uploaded through extension feedback.
+
+Diagnostic logs may contain FFmpeg arguments, URLs, request headers, credentials, manifests and filesystem information. Review them before sharing them publicly.
 
 ## License
-Copyright (c) 2026 Rostislav Alyaev
 
-Licensed under the GNU General Public License v3.0 (GPL-3.0-only).
-See LICENSE for details.
+Copyright (c) 2026 Rostislav Alyaev.
+
+Licensed under the **GNU General Public License v3.0 only (GPL-3.0-only)**.
+
+See [LICENSE.txt](LICENSE.txt) for details.

@@ -1,17 +1,19 @@
 {
   "name": "mvdcoapp",
-  "version": "1.14.0",
+  "version": "1.14.6",
   "description": "MAX Video Downloader CoApp",
   "main": "src/index.js",
   "type": "commonjs",
   "scripts": {
     "build": "./build-coapp.sh build",
-    "dist": "./build-coapp.sh dist"
+    "dist": "./build-coapp.sh dist",
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "dbus-next": "^0.10.0"
   },
   "devDependencies": {
-    "esbuild": "^0.25.10"
+    "esbuild": "0.25.12",
+    "pkg": "5.8.1"
   }
 }
