@@ -50,8 +50,7 @@ const EXE_EXT = IS_WINDOWS ? '.exe' : '';
 
 export const BINARIES = {
     ffmpeg: path.join(BIN_DIR, `ffmpeg${EXE_EXT}`),
-    ffprobe: path.join(BIN_DIR, `ffprobe${EXE_EXT}`),
-    fileui: IS_WINDOWS ? path.join(BIN_DIR, `mvd-fileui${EXE_EXT}`) : null,
+    fileui: IS_WINDOWS || IS_MACOS ? path.join(BIN_DIR, `mvd-fileui${EXE_EXT}`) : null,
     diskspace: path.join(BIN_DIR, `mvd-diskspace${EXE_EXT}`)
 };
 

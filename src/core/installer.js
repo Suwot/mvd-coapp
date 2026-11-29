@@ -161,7 +161,7 @@ async function copyFolderRecursive(src, dest) {
     } else {
       await fs.copyFile(srcPath, destPath);
       // Ensure executables remain executable
-      if (entry.name === 'mvdcoapp' || entry.name.startsWith('ffmpeg') || entry.name.startsWith('ffprobe') || entry.name.startsWith('mvd-')) {
+      if (entry.name === 'mvdcoapp' || entry.name.startsWith('ffmpeg') || entry.name.startsWith('mvd-')) {
         await fs.chmod(destPath, 0o755);
       }
     }

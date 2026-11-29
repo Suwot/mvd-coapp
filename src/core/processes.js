@@ -51,7 +51,7 @@ export function killAll(reason = 'shutdown') {
 }
 
 /**
- * Kill only processing tasks (ffprobe analysis, etc.) 
+ * Kill only processing tasks such as media analysis and preview generation.
  * preserved from original clearProcessing
  */
 export function clearProcessing(reason = 'cache clear') {

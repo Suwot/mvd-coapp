@@ -346,7 +346,7 @@ Section -MainProgram
 		${EndIf}
 	${EndIf}
 	
-	# Media processing binaries (ffmpeg, ffprobe)
+	# Media processing binary
 	ClearErrors
 	File "ffmpeg.exe"
 	${If} ${Errors}
@@ -359,18 +359,6 @@ Section -MainProgram
 		${EndIf}
 	${EndIf}
 	
-	ClearErrors
-	File /nonfatal "ffprobe.exe"
-	${If} ${Errors}
-		Delete /REBOOTOK "$INSTDIR\ffprobe.exe"
-		ClearErrors
-		File "ffprobe.exe"
-		${If} ${Errors}
-			MessageBox MB_OK|MB_ICONSTOP "Failed to install ffprobe.exe. Please close all browsers and try again."
-			Abort
-		${EndIf}
-	${EndIf}
-
 SectionEnd
 
 ######################################################################
@@ -610,6 +598,7 @@ Section Uninstall
 	# Remove files and directory
 	Delete /REBOOTOK "$INSTDIR\mvdcoapp.exe"
 	Delete /REBOOTOK "$INSTDIR\ffmpeg.exe"
+	# Remove FFprobe left by an older installation.
 	Delete /REBOOTOK "$INSTDIR\ffprobe.exe"
 	Delete /REBOOTOK "$INSTDIR\mvd-fileui.exe"
 	Delete /REBOOTOK "$INSTDIR\mvd-diskspace.exe"

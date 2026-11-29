@@ -247,14 +247,7 @@ function getShowInFolderCommand(filePath) {
 }
 
 async function getChooseDirectoryCommand(title, defaultPath) {
-    if (os.platform() === 'darwin') {
-        const esc = s => s.replace(/"/g, '\\"');
-        let script = `set chosenFolder to choose folder with prompt "${esc(title)}"`;
-        if (defaultPath && fs.existsSync(defaultPath)) script += ` default location POSIX file "${esc(defaultPath)}"`;
-        script += '\nreturn POSIX path of chosenFolder';
-        return { cmd: 'osascript', args: ['-e', script] };
-    }
-    if (os.platform() === 'win32') {
+    if (os.platform() === 'darwin' || os.platform() === 'win32') {
         const fileuiPath = checkBinaries('fileui');
         const args = ['--mode', 'pick-folder', '--title', title];
         if (defaultPath) args.push('--initial', defaultPath);
@@ -264,18 +257,11 @@ async function getChooseDirectoryCommand(title, defaultPath) {
 }
 
 async function getChooseSaveLocationCommand(defaultName, title, defaultPath) {
-    if (os.platform() === 'darwin') {
-        const esc = s => s.replace(/"/g, '\\"');
-        let script = `set chosenFile to choose file name with prompt "${esc(title)}" default name "${esc(defaultName)}"`;
-        if (defaultPath && fs.existsSync(defaultPath)) script += ` default location POSIX file "${esc(defaultPath)}"`;
-        script += '\nreturn POSIX path of chosenFile';
-        return { cmd: 'osascript', args: ['-e', script] };
-    }
-    if (os.platform() === 'win32') {
+    if (os.platform() === 'darwin' || os.platform() === 'win32') {
         const fileuiPath = checkBinaries('fileui');
         const args = ['--mode', 'save-file', '--title', title, '--name', defaultName];
         if (defaultPath) args.push('--initial', defaultPath);
-        else {
+        else if (os.platform() === 'win32') {
             const dl = path.join(os.homedir(), 'Downloads');
             if (fs.existsSync(dl)) args.push('--initial', dl);
         }

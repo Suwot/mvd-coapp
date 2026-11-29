@@ -69,7 +69,7 @@ curl -sSLf https://github.com/Suwot/mvd-coapp/releases/latest/download/install.s
 
 ## For Developers
 
-The CoApp is a Node.js-based native messaging host bundled with static FFmpeg and custom C++ helpers for optimized filesystem operations.
+The CoApp is a Node.js-based native messaging host bundled with static FFmpeg and native filesystem helpers.
 
 ### Build Commands
 The `build-coapp.sh` script manages the lifecycle across 8 targets.
@@ -86,7 +86,8 @@ The `build-coapp.sh` script manages the lifecycle across 8 targets.
 ### Technical Stack
 *   **Bundling**: ESBuild for transpilation and minification.
 *   **Packaging**: @yao-pkg/pkg for creating single-file binaries.
-*   **Helpers**: C++ binaries for sub-millisecond disk space probing (`mvd-diskspace`) and native Windows file dialogs (`mvd-fileui`).
+*   **Helpers**: `mvd-diskspace` probes disk space. `mvd-fileui` owns native file dialogs on Windows and macOS. On macOS it runs the AppKit save and folder panels as an activatable accessory process and reports the selected path on stdout, or exits with code 1 on cancel.
+    Native helpers are copied from `bin/<platform>/` into `build/<target>/`. Delete a cached helper from `bin/` to force recompilation after a source change.
 *   **FFmpeg**: Static builds bundled for each platform to ensure zero-dependency operation.
 
 Funnel designed for building from macOS on ARM with full cross-platform parity.

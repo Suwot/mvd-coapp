@@ -321,6 +321,17 @@ build_binary() {
 	if is_windows "$target"; then
 		extra_cxx_flags+=" -static-libgcc -static-libstdc++ -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va"
 	fi
+	local mac_arch mac_min_version mac_sdk
+	if is_mac "$target"; then
+		mac_sdk=$(xcrun --sdk macosx --show-sdk-path)
+		if [[ "$target" == "mac-arm64" ]]; then
+			mac_arch="arm64"
+			mac_min_version="11.0"
+		else
+			mac_arch="x86_64"
+			mac_min_version="10.10"
+		fi
+	fi
 
 	# 1. Prepare Build Directory
 	rm -rf "$build_dir"
@@ -332,13 +343,8 @@ build_binary() {
 
 	log_info "  -> Copying FFmpeg binaries from $ffmpeg_plat..."
 	if [[ -d "$ffmpeg_src" && -f "$ffmpeg_src/ffmpeg$ext" ]]; then
-		cp "$ffmpeg_src"/* "$build_dir/"
+		cp "$ffmpeg_src/ffmpeg$ext" "$build_dir/"
 		validate_binary_file "$target" "$build_dir/ffmpeg$ext" || true
-		if [[ -f "$build_dir/ffprobe$ext" ]]; then
-			validate_binary_file "$target" "$build_dir/ffprobe$ext" || true
-		else
-			log_warn "Optional ffprobe binary not found in $ffmpeg_src; continuing without it."
-		fi
 	else
 		log_warn "FFmpeg binaries not found in $ffmpeg_src. Build will lack ffmpeg!"
 	fi
@@ -409,21 +415,7 @@ EOF
 			# Compile with resource and PE mitigations
 			"$compiler" "$diskspace_src" "$res_obj" $extra_cxx_flags -static -Wl,--major-subsystem-version,6,--minor-subsystem-version,0 -o "$temp_diskspace"
 		elif is_mac "$target"; then
-			local mac_cxx
-			mac_cxx=$(xcrun --find clang++)
-			local mac_sdk
-			mac_sdk=$(xcrun --sdk macosx --show-sdk-path)
-			local mac_arch
-			if [[ "$target" == "mac-arm64" ]]; then
-				mac_arch="arm64"
-				mac_min_version="11.0"
-			else
-				mac_arch="x86_64"
-				mac_min_version="10.10"
-			fi
-			export MACOSX_DEPLOYMENT_TARGET="$mac_min_version"
-			"$mac_cxx" "$diskspace_src" $extra_cxx_flags -arch "$mac_arch" -mmacosx-version-min="$mac_min_version" -isysroot "$mac_sdk" -stdlib=libc++ -o "$temp_diskspace"
-			unset MACOSX_DEPLOYMENT_TARGET
+			xcrun clang++ "$diskspace_src" $extra_cxx_flags -arch "$mac_arch" -mmacosx-version-min="$mac_min_version" -isysroot "$mac_sdk" -stdlib=libc++ -o "$temp_diskspace"
 		elif is_linux "$target"; then
 			g++ -std=c++11 "$diskspace_src" $extra_cxx_flags -o "$temp_diskspace"
 		fi
@@ -433,11 +425,28 @@ EOF
 		validate_binary_file "$target" "$build_diskspace" || true
 	fi
 
-	# 4. Build Helpers (FileUI - Windows Only)
-	if is_windows "$target"; then
+	# 4. Build Helpers (FileUI)
+	local bin_fileui="$BIN_DIR/$ffmpeg_plat/mvd-fileui$ext"
+	local build_fileui="$build_dir/mvd-fileui$ext"
+	if is_mac "$target"; then
+		if [[ ! -f "$bin_fileui" ]]; then
+			log_info "  -> Compiling AppKit fileui helper..."
+			mkdir -p "$BIN_DIR/$ffmpeg_plat"
+			local temp_fileui
+			temp_fileui=$(mktemp "$bin_fileui.XXXXXX")
+			if ! xcrun clang "$TOOLS_DIR/fileui/src/pick.m" -O2 -framework AppKit \
+				-arch "$mac_arch" -mmacosx-version-min="$mac_min_version" -isysroot "$mac_sdk" \
+				-o "$temp_fileui"; then
+				rm -f "$temp_fileui"
+				return 1
+			fi
+			chmod +x "$temp_fileui"
+			mv -f "$temp_fileui" "$bin_fileui"
+		fi
+		cp "$bin_fileui" "$build_fileui"
+		validate_binary_file "$target" "$build_fileui"
+	elif is_windows "$target"; then
 		local fileui_src="$TOOLS_DIR/fileui/src/pick.cpp"
-		local bin_fileui="$BIN_DIR/$ffmpeg_plat/mvd-fileui$ext"
-		local build_fileui="$build_dir/mvd-fileui$ext"
 
 		if [[ -f "$bin_fileui" ]]; then
 			cp "$bin_fileui" "$build_fileui"

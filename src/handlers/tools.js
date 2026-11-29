@@ -200,11 +200,11 @@ export async function handleRunTool(params, responder, hooks = {}) {
     const { onSpawn, onStderr } = hooks;
     
     try {
-        if (!tool || !['ffprobe', 'ffmpeg'].includes(tool)) {
+        if (tool !== 'ffmpeg') {
             throw new CoAppError(`Invalid tool: ${tool}`, 'EINVAL');
         }
 
-        const toolPath = checkBinaries(tool);
+        const toolPath = checkBinaries('ffmpeg');
 
         let finalArgs = [...args];
         let outputPath = null;
@@ -315,7 +315,7 @@ export async function handleRunTool(params, responder, hooks = {}) {
                 const result = { success: code === 0, code, signal, ...readOutput() };
                 
                 // Map exit state to unique keys
-                // FFmpeg/FFprobe might exit with a code (e.g. 251, 255) instead of a signal when interrupted
+                // FFmpeg might exit with a code (e.g. 251, 255) instead of a signal when interrupted
                 if (signal || child.killed || receivedSigterm || stderr.includes(SIGTERM_STDERR_MARKER)) {
                     result.key = 'USER_CANCELLED';
                 } else if (!result.success && !result.key) {
