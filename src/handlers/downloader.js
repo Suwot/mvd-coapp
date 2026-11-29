@@ -1,16 +1,20 @@
-import fs, { promises as fsp } from 'fs';
+import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import http from 'http';
 import https from 'https';
-import { pipeline } from 'stream';
+import { pipeline, Readable } from 'stream';
 import { promisify } from 'util';
-import { logDebug, getFreeDiskSpace, normalizeForFsWindows, sanitizeFilename, ensureUniqueFilename } from '../utils/utils';
+import { CoAppError, logDebug, getFreeDiskSpace, normalizeForFsWindows, sanitizeFilename, ensureUniqueFilename } from '../utils/utils';
 import { IS_WINDOWS } from '../utils/config';
 import { handleRunTool } from './tools';
 
 const activeDownloads = new Map();
 const pipeToFile = promisify(pipeline);
+
+export function cancelDirectDownloads() {
+    for (const entry of activeDownloads.values()) entry.cancel?.();
+}
 
 // --- Helpers ---
 function resolveSaveDir(raw) {
@@ -24,9 +28,41 @@ function resolveSaveDir(raw) {
     return path.resolve(expanded);
 }
 
+function statIfPresent(fullPath) {
+    try {
+        return fs.statSync(normalizeForFsWindows(fullPath), { bigint: true });
+    } catch (error) {
+        if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+        return null;
+    }
+}
+
+function fileIdentity(fullPath) {
+    const stat = statIfPresent(fullPath);
+    return stat && `${stat.dev}:${stat.ino}`;
+}
+
 function isPathInUse(fullPath) {
+    const directory = path.dirname(fullPath);
+    const directoryId = fileIdentity(directory);
+    const filename = path.basename(fullPath);
+    const identity = fileIdentity(fullPath);
     for (const entry of activeDownloads.values()) {
-        if (entry?.finalPath === fullPath) return true;
+        if (identity && (identity === entry.identity || identity === fileIdentity(entry.finalPath))) return true;
+        if (directoryId !== entry.directoryId) continue;
+        const reserved = path.basename(entry.finalPath);
+        if (reserved === filename) return true;
+        if (reserved.normalize('NFC').toLowerCase() === filename.normalize('NFC').toLowerCase()) {
+            // Check the destination filesystem only when the spellings could collide.
+            const probe = fs.mkdtempSync(path.join(normalizeForFsWindows(directory), '.mvd-'));
+            try {
+                fs.mkdirSync(path.join(probe, reserved));
+                if (fs.existsSync(path.join(probe, filename))) return true;
+            } finally {
+                fs.rmdirSync(path.join(probe, reserved));
+                fs.rmdirSync(probe);
+            }
+        }
     }
     return false;
 }
@@ -45,7 +81,7 @@ function normalizeDownloadHeaders(headers) {
 
     const normalized = Object.create(null);
     for (const [name, value] of Object.entries(headers)) {
-        if (name === 'timestamp' || value == null) continue;
+        if (['timestamp', 'range', 'if-range'].includes(name.toLowerCase()) || value == null) continue;
         normalized[name] = String(value);
     }
     return Object.keys(normalized).length > 0 ? normalized : null;
@@ -61,9 +97,7 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
     const writePath = normalizeForFsWindows(finalPath);
     let requestHandle;
     let response;
-    let stagingDir;
-    let outputPath;
-    let ownsOutput = false;
+    let createdIdentity;
     let downloadedBytes = 0;
     let canceled = false;
     const startedAt = Date.now();
@@ -80,12 +114,14 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
             if (currentUrl.protocol !== 'http:' && currentUrl.protocol !== 'https:') {
                 throw new Error('Direct downloads require an HTTP or HTTPS URL');
             }
+            logDebug('[Downloader] HTTP request', { downloadId, url: currentUrl.href, headers });
             const transport = currentUrl.protocol === 'https:' ? https : http;
             response = await new Promise((resolve, reject) => {
                 requestHandle = transport.get(currentUrl, { headers }, resolve);
                 requestHandle.once('error', reject);
             });
 
+            logDebug('[Downloader] HTTP response', { downloadId, status: response.statusCode, headers: response.headers });
             if (!isRedirectStatus(response.statusCode) || !response.headers.location) break;
             response.destroy();
             if (redirects >= 5) throw new Error('Direct download redirect limit exceeded');
@@ -106,38 +142,57 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
             throw error;
         }
 
-        // Stage only replacements. A new filename can be opened exclusively on any supported filesystem.
-        if (replaceExisting) {
-            stagingDir = fs.mkdtempSync(path.join(path.dirname(writePath), '.mvd-'));
+        let totalBytes = Number(response.headers['content-length']) || 0;
+        if (response.statusCode === 206) {
+            const range = /^bytes 0-(\d+)\/(\d+)$/i.exec(response.headers['content-range'] || '');
+            const length = range && Number(range[2]);
+            if (!Number.isSafeInteger(length) || length <= 0 || Number(range[1]) !== length - 1
+                || (response.headers['content-length'] !== undefined && totalBytes !== length)) {
+                throw Object.assign(new Error('Server returned an incomplete byte range for a full download'), { httpStatus: 206 });
+            }
+            totalBytes = length;
         }
-        outputPath = stagingDir ? path.join(stagingDir, 'download') : writePath;
-        const fd = fs.openSync(outputPath, 'wx');
-        ownsOutput = true;
-        const output = fs.createWriteStream(outputPath, { fd });
-
-        const totalBytes = Number(response.headers['content-length']) || 0;
-        let lastProgressAt = startedAt;
-        response.on('data', (chunk) => {
-            downloadedBytes += chunk.length;
-            const now = Date.now();
-            if (totalBytes <= 0 || now - lastProgressAt < 500) return;
-            lastProgressAt = now;
-            responder.send({
-                command: 'download-progress',
-                downloadId,
-                downloadedBytes,
-                totalBytes,
-                progress: Math.min(99.999, Math.round((downloadedBytes / totalBytes) * 100000) / 1000),
-                elapsedTime: Math.round((now - startedAt) / 1000)
-            });
-        });
-
-        await pipeToFile(response, output);
+        const body = response[Symbol.asyncIterator]();
+        const first = await body.next();
         if (canceled) throw new Error('Download canceled');
-        // No async gap between checking cancellation and publishing the replacement.
-        if (stagingDir) fs.renameSync(outputPath, writePath);
-        ownsOutput = false;
+        if (first.done) throw new Error('Server returned an empty download');
 
+        let fd;
+        try {
+            fd = fs.openSync(writePath, 'wx');
+            const stat = fs.fstatSync(fd, { bigint: true });
+            createdIdentity = `${stat.dev}:${stat.ino}`;
+        } catch (error) {
+            if (!replaceExisting || error.code !== 'EEXIST') throw error;
+            fd = fs.openSync(writePath, 'w');
+        }
+        logDebug('[Downloader] Opened HTTP destination', { downloadId, path: finalPath, created: Boolean(createdIdentity) });
+        const output = fs.createWriteStream(writePath, { fd });
+        output.once('error', () => response.destroy());
+        let lastProgressAt = startedAt;
+        const chunks = Readable.from((async function* () {
+            let next = first;
+            while (!next.done) {
+                downloadedBytes += next.value.length;
+                const now = Date.now();
+                if (totalBytes > 0 && now - lastProgressAt >= 500) {
+                    lastProgressAt = now;
+                    responder.send({
+                        command: 'download-progress', downloadId, downloadedBytes, totalBytes,
+                        progress: Math.min(99.999, Math.round((downloadedBytes / totalBytes) * 100000) / 1000),
+                        elapsedTime: Math.round((now - startedAt) / 1000)
+                    });
+                }
+                yield next.value;
+                next = await body.next();
+            }
+        })(), { objectMode: false });
+        await pipeToFile(chunks, output);
+        if (canceled) throw new Error('Download canceled');
+        if (!response.complete) throw new Error('Server closed the connection before completing the download');
+        if (response.statusCode === 206 && downloadedBytes !== totalBytes) {
+            throw Object.assign(new Error('Partial response body did not match its byte range'), { httpStatus: 206 });
+        }
         return {
             command: 'download-finished',
             downloadId,
@@ -149,20 +204,26 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
         };
     } catch (error) {
         response?.destroy();
-        logDebug('[Downloader] Direct download failed', { downloadId, canceled, httpStatus: error.httpStatus, code: error.code });
+        logDebug('[Downloader] Direct download failed', { downloadId, url, finalPath, canceled, httpStatus: error.httpStatus, code: error.code, error: error.message });
+        try {
+            if (createdIdentity && fileIdentity(writePath) === createdIdentity) {
+                fs.unlinkSync(writePath);
+                logDebug('[Downloader] Removed incomplete HTTP destination', { downloadId, path: finalPath });
+            }
+        } catch (cleanupError) {
+            logDebug('[Downloader] Partial output cleanup failed:', cleanupError.message);
+        }
         return {
             command: 'download-finished',
             downloadId,
             success: false,
             fileExists: false,
+            totalBytes: 0,
             ...(canceled ? { canceled: true } : {}),
             ...(Number.isFinite(error.httpStatus) ? { httpStatus: error.httpStatus } : {}),
             ...(error.responseHeaders ? { responseHeaders: error.responseHeaders } : {}),
             error: canceled ? 'Download canceled' : error.message
         };
-    } finally {
-        if (ownsOutput) await fsp.unlink(outputPath).catch(err => logDebug('[Downloader] Partial output cleanup failed:', err.code));
-        if (stagingDir) await fsp.rmdir(stagingDir).catch(err => logDebug('[Downloader] Staging directory cleanup failed:', err.code));
     }
 }
 
@@ -199,7 +260,7 @@ export async function handleDownload(request, responder) {
     }
 
     if (activeDownloads.has(downloadId)) {
-        return { command: 'download-finished', downloadId, success: false, key: 'EEXIST', error: 'Download ID already active' };
+        throw new CoAppError('Download ID already active', 'EEXIST');
     }
     return startDownload(request, responder);
 }
@@ -243,17 +304,19 @@ async function startDownload(params, responder) {
         || path.basename(filename) !== filename || filename.includes('\0') || (IS_WINDOWS && filename.includes(':')))) {
         return { command: 'download-finished', downloadId, success: false, key: 'EINVAL', error: 'Invalid overwrite filename' };
     }
+    const physicalDir = fs.realpathSync.native(normalizeForFsWindows(resolvedDir));
     const fallback = /^[a-z0-9_-]+$/i.test(downloadId) ? `download-${downloadId}` : 'download';
     const sanitized = sanitizeFilename(filename, fallback, container);
-    const replaceExisting = allowOverwrite && !isPathInUse(path.join(resolvedDir, filename));
+    const replaceExisting = allowOverwrite && !isPathInUse(path.join(physicalDir, filename));
     const finalFilename = replaceExisting
         ? filename
-        : ensureUniqueFilename(resolvedDir, sanitized, isPathInUse);
+        : ensureUniqueFilename(physicalDir, sanitized, isPathInUse);
     
     const finalPath = path.resolve(resolvedDir, finalFilename);
+    const reservation = path.join(physicalDir, finalFilename);
     const spawnPath = normalizeForFsWindows(finalPath);
     const uiPath = buildUiPath(finalPath);
-    const entry = { finalPath };
+    const entry = { finalPath: reservation, directoryId: fileIdentity(physicalDir), identity: fileIdentity(reservation) };
     activeDownloads.set(downloadId, entry);
 
     try {
@@ -264,9 +327,10 @@ async function startDownload(params, responder) {
             return await startDirectDownload(params, responder, { finalPath, finalFilename, replaceExisting, entry });
         }
 
+        const before = replaceExisting ? statIfPresent(spawnPath) : null;
         const spawnResult = await handleRunTool({
             tool: 'ffmpeg',
-            args: [...(allowOverwrite && !replaceExisting ? argsBeforeOutput.filter(arg => arg !== '-y') : argsBeforeOutput), spawnPath],
+            args: [...argsBeforeOutput.filter(arg => arg !== '-y' && arg !== '-n'), replaceExisting ? '-y' : '-n', spawnPath],
             inlineInputs,
             timeoutMs: 0,
             job: { kind: 'download', id: downloadId },
@@ -278,20 +342,30 @@ async function startDownload(params, responder) {
             }
         });
 
-        const fileExists = fs.existsSync(spawnPath);
-        const stderr = String(spawnResult.stderr || '').split(/\r?\n|\r(?!\n)/).filter(Boolean).slice(-20).join('\n');
+        const toolStderr = String(spawnResult.stderr || '');
+        // The bundled FFmpeg can exit 0 after declining to open an existing destination.
+        const refused = !replaceExisting && spawnResult.success && toolStderr.includes(`File '${spawnPath}' already exists. Exiting.`);
+        const after = refused ? null : statIfPresent(spawnPath);
+        const untouched = before && after && before.dev === after.dev && before.ino === after.ino
+            && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
+        const fileExists = Boolean(after && !untouched);
+        const totalBytes = fileExists ? Number(after.size) : 0;
+        const canceled = entry.stopWaitMs !== undefined;
+        const stderr = toolStderr.split(/\r?\n|\r(?!\n)/).filter(Boolean).slice(-20).join('\n');
 
         const finalResult = {
             command: 'download-finished',
             downloadId,
-            success: spawnResult.success,
+            success: spawnResult.success && !refused,
             ...(spawnResult.code !== undefined ? { code: spawnResult.code } : {}),
             ...(spawnResult.signal ? { signal: spawnResult.signal } : {}),
-            ...(fileExists ? { path: finalPath } : {}),
+            ...(fileExists ? { path: finalPath, filename: finalFilename } : {}),
             fileExists,
+            totalBytes,
+            ...(canceled ? { canceled: true } : {}),
             timeout: !!spawnResult.timeout,
-            ...(spawnResult.key ? { key: spawnResult.key } : {}),
-            ...(spawnResult.error ? { error: spawnResult.error } : {}),
+            ...(refused ? { key: 'EEXIST', error: 'FFmpeg refused to overwrite the destination' }
+                : { ...(spawnResult.key ? { key: spawnResult.key } : {}), ...(spawnResult.error ? { error: spawnResult.error } : {}) }),
             ...(spawnResult.stdout ? { stdout: spawnResult.stdout } : {}),
             ...(stderr ? { stderr } : {}),
             ...(Array.isArray(spawnResult.substitutions) && spawnResult.substitutions.length ? { substitutions: spawnResult.substitutions } : {})

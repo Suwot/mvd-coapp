@@ -54,7 +54,7 @@ xattr -dr com.apple.quarantine "/Applications/mvdcoapp.app" && open "/Applicatio
 #### Windows
 *   **Windows x64**: [Download Installer](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-x64.exe) — Windows 10+
 *   **Windows ARM64**: [Download Installer](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-arm64.exe) — Windows 10+
-*   **Windows 7**: [Download Installer](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win7-x64.exe) — Windows 7 SP1+
+*   **Windows 7**: [Download Installer](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win7-x64.exe) — Windows 7 SP1 with the [Universal C Runtime update](https://support.microsoft.com/en-us/help/2999226)
 
 #### Linux
 **Either one-liner installation:**
@@ -88,15 +88,24 @@ The `build-coapp.sh` script manages the lifecycle across 8 targets.
 *   **Packaging**: @yao-pkg/pkg for creating single-file binaries.
 *   **Helpers**: `mvd-diskspace` probes disk space. `mvd-fileui` owns native file dialogs on Windows and macOS. On macOS it runs the AppKit save and folder panels as an activatable accessory process and reports the selected path on stdout, or exits with code 1 on cancel.
     Native helpers are copied from `bin/<platform>/` into `build/<target>/`. Delete a cached helper from `bin/` to force recompilation after a source change.
+    Both macOS x64 targets use helpers built for macOS 10.10. Both Windows x64 targets share the same Windows 7-compatible helpers. On macOS, regenerate Linux disk-space helpers inside the matching FFmpeg builder containers before running `./build-coapp.sh dist all`. Use the x86-64 legacy image with devtoolset-10 and the ARM64 Debian 10 image. The distribution command builds each target before packaging it and fails on missing or wrong-architecture binaries.
 *   **FFmpeg**: Static builds bundled for each platform to ensure zero-dependency operation.
 
 Funnel designed for building from macOS on ARM with full cross-platform parity.
 
-### Native download lifecycle
+### Native worker contract
 
-CoApp reserves the output path and download ID before asynchronous preparation. A direct transfer opens a new destination exclusively or stages an approved replacement beside the destination. Failed and canceled transfers remove only their own partial output. CoApp publishes a staged replacement after the complete HTTP body has been written. FFmpeg retains its existing output and partial-file behavior.
+The browser extension selects media, builds FFmpeg arguments, and schedules work. **mvd-coapp** consumes those commands, executes them with the bundled tools, and returns the existing progress and completion messages.
 
-Run `node --test tests/*.test.js` from `coapp/` for native messaging, direct-transfer, and output-retention checks. The native messaging test uses a local HTTP fixture and exercises the production host entry point.
+CoApp reserves the destination before preparation, including directory aliases and case collisions. FFmpeg writes to the selected destination, using the extension’s overwrite authorization, so live output is visible during recording and graceful Stop finalizes that file. Direct HTTP downloads validate the response and wait for body data before opening an approved replacement. They request whole files and accept a 206 response only when its range covers the full representation and its body matches that range.
+
+Interactive Stop gives FFmpeg time to finalize output. Tool timeouts and explicit host shutdown wait for child termination before releasing staged input or reporting completion. Host replies stay within the native messaging frame limit.
+
+Run `node --test tests/*.test.js` from the **mvd-coapp** repository root. Set `MVD_TEST_FFMPEG` to a bundled FFmpeg executable to verify recording Stop and replacement with real media. Set `MVD_TEST_COAPP` to a packaged host to run the same fixture against its embedded Node runtime.
+
+On Linux, the install notice defaults to OK and offers an explicit Uninstall choice. Closing the notice leaves browser registration in place. Uninstallation is also available through `mvdcoapp --uninstall`.
+
+Persistent diagnostics are local and can include complete requests, FFmpeg arguments, credentials, URLs, and manifests. Logs rotate and omit repetitive progress and embedded preview bodies. POSIX log files are owner-only. Linux keeps logs and previews in a per-user directory, with Snap using its existing user cache. On Windows, log access follows the permissions of the user’s temporary directory. Extension feedback uses a separate payload.
 
 ---
 

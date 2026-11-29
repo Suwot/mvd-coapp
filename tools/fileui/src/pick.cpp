@@ -1,5 +1,6 @@
 // Minimal, fast file/folder picker and shell operations using IFileDialog + SHOpenFolderAndSelectItems.
-// Prints UTF-8 (no BOM) absolute path to stdout; exits 0 on success, 1 on cancel/error.
+// Picker modes print a UTF-8 absolute path without a BOM.
+// Picker exit codes are 0 for success, 1 for user cancellation, and 2 for failure.
 //
 // Usage:
 //   mvd-fileui.exe --mode pick-folder [--title "Choose Folder"] [--initial "C:\path"]
@@ -15,8 +16,7 @@
 //
 // Notes:
 // - Requires STA COM apartment.
-// - Windows Vista+ API; tested Win 8/8.1/10/11.
-// - Build for x64 now; arm64 later (same source).
+// - Uses Windows Vista-era APIs. The same source builds for x64 and ARM64.
 // - Long path (> 260 chars) support via SHParseDisplayName + SHOpenFolderAndSelectItems (no MAX_PATH limit).
 
 #define NOMINMAX
@@ -233,7 +233,7 @@ int main() {
     
     if (!parse_args(argc, argv, mode, title, initial, filename)) {
         LocalFree(argv);
-        return 1; // invalid arguments
+        return 2; // invalid arguments
     }
 
     // Handle reveal and open-folder modes (Shell APIs, long-path safe)
@@ -259,7 +259,7 @@ int main() {
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(hr)) {
         LocalFree(argv);
-        return 1;
+        return 2;
     }
 
     IFileDialog* pfd = nullptr;
@@ -272,7 +272,7 @@ int main() {
     if (FAILED(hr) || !pfd) {
         LocalFree(argv);
         CoUninitialize();
-        return 1;
+        return 2;
     }
 
     DWORD opts = 0;
@@ -317,7 +317,7 @@ int main() {
         LocalFree(argv);
         pfd->Release();
         CoUninitialize();
-        return 1; // cancel or error
+        return hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) ? 1 : 2;
     }
 
     IShellItem* psi = nullptr;
@@ -327,7 +327,7 @@ int main() {
         LocalFree(argv);
         pfd->Release();
         CoUninitialize();
-        return 1;
+        return 2;
     }
 
     PWSTR wz = nullptr;
@@ -374,5 +374,5 @@ cleanup:
     pfd->Release();
     CoUninitialize();
     LocalFree(argv);
-    return rc == 0 ? 0 : 1;
+    return rc == 0 ? 0 : 2;
 }

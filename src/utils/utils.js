@@ -15,20 +15,23 @@ let logCounter = 0;
  * Simplified Logger - Persistent append-only diagnostics
  */
 export function logDebug(...args) {
+    let fd;
     try {
-        // Sliding window cleanup - only check every 100 calls for performance
-        if (++logCounter % 100 === 0) {
-            try {
-                const stats = fs.statSync(LOG_FILE);
-                if (stats.size > LOG_MAX_SIZE) {
-                    const buffer = Buffer.alloc(LOG_KEEP_SIZE);
-                    const fd = fs.openSync(LOG_FILE, 'r');
-                    fs.readSync(fd, buffer, 0, LOG_KEEP_SIZE, stats.size - LOG_KEEP_SIZE);
-                    fs.closeSync(fd);
-                    const start = Math.max(0, buffer.indexOf(10) + 1);
-                    fs.writeFileSync(LOG_FILE, buffer.slice(start));
-                }
-            } catch { /* ignore */ }
+        const { O_CREAT, O_APPEND, O_RDWR, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+        fd = fs.openSync(LOG_FILE, O_CREAT | O_APPEND | O_RDWR | (IS_WINDOWS ? 0 : O_NOFOLLOW | O_NONBLOCK), 0o600);
+        const stats = fs.fstatSync(fd);
+        if (!stats.isFile()) return;
+        if (!IS_WINDOWS) {
+            if (stats.uid !== process.getuid() || stats.nlink !== 1) return;
+            if ((stats.mode & 0o777) !== 0o600) fs.fchmodSync(fd, 0o600);
+        }
+
+        if (++logCounter % 100 === 0 && stats.size > LOG_MAX_SIZE) {
+            const buffer = Buffer.alloc(LOG_KEEP_SIZE);
+            const bytes = fs.readSync(fd, buffer, 0, LOG_KEEP_SIZE, stats.size - LOG_KEEP_SIZE);
+            const newline = buffer.indexOf(10);
+            fs.ftruncateSync(fd, 0);
+            if (newline >= 0 && newline < bytes) fs.appendFileSync(fd, buffer.subarray(newline + 1, bytes));
         }
 
         const message = args.map(arg => {
@@ -45,8 +48,10 @@ export function logDebug(...args) {
             } catch { return '[Object]'; }
         }).join(' ');
 
-        fs.appendFileSync(LOG_FILE, `${new Date().toISOString()} - ${message}\n`);
-    } catch { /* ignore */ }
+        fs.appendFileSync(fd, `${new Date().toISOString()} - ${message}\n`);
+    } catch { /* ignore */ } finally {
+        try { if (fd !== undefined) fs.closeSync(fd); } catch { /* ignore */ }
+    }
 }
 
 /**
@@ -162,27 +167,29 @@ export function normalizeForFsWindows(filePath) {
 /**
  * Get free disk space for a specific path using native helper
  */
-export function getFreeDiskSpace(targetPath) {
-    return new Promise((resolve) => {
-        try {
-            const diskspacePath = checkBinaries('diskspace');
-            
-            let pathToCheck = path.parse(path.resolve(targetPath)).root;
-            if (IS_WINDOWS && !pathToCheck.startsWith('\\\\')) {
-                // Keep as is
-            } else {
-                pathToCheck = normalizeForFsWindows(pathToCheck);
+export async function getFreeDiskSpace(targetPath) {
+    try {
+        const diskspacePath = checkBinaries('diskspace');
+        let directory = path.resolve(targetPath);
+        for (;;) {
+            try {
+                if ((await fs.promises.stat(normalizeForFsWindows(directory))).isDirectory()) break;
+            } catch (error) {
+                if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return null;
             }
-            
-            execFile(diskspacePath, [pathToCheck], (err, stdout) => {
-                if (err) return resolve(null);
-                const match = stdout?.match(/FREE_BYTES=(\d+)/);
-                resolve(match ? parseInt(match[1], 10) : null);
-            });
-        } catch (error) {
-            resolve(null);
+            const parent = path.dirname(directory);
+            if (parent === directory) return null;
+            directory = parent;
         }
-    });
+        return await new Promise(resolve => {
+            execFile(diskspacePath, [normalizeForFsWindows(directory)], { timeout: 5000 }, (err, stdout) => {
+                const match = !err && stdout?.match(/FREE_BYTES=(\d+)/);
+                resolve(match ? Number(match[1]) : null);
+            });
+        });
+    } catch {
+        return null;
+    }
 }
 
 /**

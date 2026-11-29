@@ -13,42 +13,33 @@
 enum ExitCode {
     SUCCESS = 0,
     ERR_ARGS = 2,
-    ERR_CONVERSION = 3,
     ERR_OS_CALL = 4
 };
 
+#ifdef _WIN32
+int wmain(int argc, wchar_t* argv[]) {
+#else
 int main(int argc, char* argv[]) {
+#endif
     if (argc < 2) {
-        std::cerr << "Usage: " << argv[0] << " <path>" << std::endl;
+        std::cerr << "Usage: mvd-diskspace <path>" << std::endl;
         return ERR_ARGS;
     }
-
-    std::string path = argv[1];
     std::uint64_t freeBytes = 0;
 
 #ifdef _WIN32
-    ULARGE_INTEGER freeBytesAvailableToCaller;
-    ULARGE_INTEGER totalNumberOfBytes;
-    ULARGE_INTEGER totalNumberOfFreeBytes;
-
-    // Convert std::string to std::wstring for GetDiskFreeSpaceExW
-    int len = MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, NULL, 0);
-    if (len == 0) {
-        std::cerr << "Error converting path to wide string" << std::endl;
-        return ERR_CONVERSION;
-    }
-    std::wstring wpath(len, 0);
-    MultiByteToWideChar(CP_UTF8, 0, path.c_str(), -1, &wpath[0], len);
-
-    if (GetDiskFreeSpaceExW(wpath.c_str(), &freeBytesAvailableToCaller, &totalNumberOfBytes, &totalNumberOfFreeBytes)) {
-        freeBytes = static_cast<std::uint64_t>(freeBytesAvailableToCaller.QuadPart);
+    std::wstring directory = argv[1];
+    if (directory.rfind(L"\\\\", 0) == 0 && directory.back() != L'\\') directory += L'\\';
+    ULARGE_INTEGER available;
+    if (GetDiskFreeSpaceExW(directory.c_str(), &available, nullptr, nullptr)) {
+        freeBytes = static_cast<std::uint64_t>(available.QuadPart);
     } else {
         std::cerr << "Error getting disk space: " << GetLastError() << std::endl;
         return ERR_OS_CALL;
     }
 #else
     struct statvfs stat;
-    if (statvfs(path.c_str(), &stat) == 0) {
+    if (statvfs(argv[1], &stat) == 0) {
         // Safe 64-bit multiplication to avoid potential 32-bit overflow
         freeBytes = static_cast<std::uint64_t>(stat.f_bavail) * static_cast<std::uint64_t>(stat.f_frsize);
     } else {

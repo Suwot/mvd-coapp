@@ -96,11 +96,11 @@ async function chooseDirectory(params) {
 
     try {
         const command = await getChooseDirectoryCommand(title, defaultPath);
-        const output = await executeSimple(command.cmd, command.args, true);
-        const selectedPath = output.trim().replace(/^\uFEFF/, '');
+        const selectedPath = command.selectedPath
+            ?? (await executeSimple(command.cmd, command.args, true)).replace(/^\uFEFF|\r?\n$/g, '');
         
         if (!selectedPath) {
-            logDebug(`[FS] No path selected by user. Raw output: "${output}"`);
+            logDebug(`[FS] No path selected by user. No path in picker response`);
             throw new CoAppError('No path selected', 'noDirectorySelected');
         }
 
@@ -137,13 +137,16 @@ async function chooseSaveLocation(params) {
     const { defaultName = 'untitled', title = 'Save As', defaultPath } = params;
     logDebug(`[FS] Request to choose save location: ${title} (default: ${defaultName})`);
 
+    let preferredFallback;
     try {
         const command = await getChooseSaveLocationCommand(defaultName, title, defaultPath);
-        const output = await executeSimple(command.cmd, command.args, true);
-        const selectedPath = output.trim().replace(/^\uFEFF/, '');
+        preferredFallback = command.fallbackDirectory;
+        if (preferredFallback) throw new CoAppError('No Linux file chooser is available', 'ENOSYS');
+        const selectedPath = command.selectedPath
+            ?? (await executeSimple(command.cmd, command.args, true)).replace(/^\uFEFF|\r?\n$/g, '');
 
         if (!selectedPath) {
-            logDebug(`[FS] No save path selected by user. Raw output: "${output}"`);
+            logDebug(`[FS] No save path selected by user. No path in picker response`);
             throw new CoAppError('No path selected', 'noSaveLocationSelected');
         }
 
@@ -166,10 +169,10 @@ async function chooseSaveLocation(params) {
         }
 
         logDebug(`[FS] chooseSaveLocation failed (${err.key || err.code}), attempting writable fallback`);
-        const fallbackDir = await findWritableFallbackFolder();
+        const fallbackDir = await findWritableFallbackFolder(preferredFallback);
         if (!fallbackDir) throw err;
 
-        const finalFilename = sanitizeFilename(defaultName, 'video', 'mp4');
+        const finalFilename = sanitizeFilename(defaultName, 'video');
         const uniqueName = ensureUniqueFilename(fallbackDir, finalFilename);
         const fallbackPath = path.join(fallbackDir, uniqueName);
 
@@ -281,8 +284,8 @@ async function executeSimple(cmd, args, capture = false) {
         let out = '';
         let err = '';
         if (capture) {
-            child.stdout?.on('data', d => out += d.toString());
-            child.stderr?.on('data', d => err += d.toString());
+            child.stdout?.setEncoding('utf8').on('data', d => out += d);
+            child.stderr?.setEncoding('utf8').on('data', d => err += d);
         }
 
         child.on('close', (code) => {
@@ -303,7 +306,7 @@ async function testWritePermissions(dir) {
     const testFile = path.join(dir, `maxvd_test_${Math.random().toString(36).slice(7)}.tmp`);
     const norm = normalizeForFsWindows(testFile);
     try {
-        await fsp.writeFile(norm, 'test');
+        await fsp.writeFile(norm, 'test', { flag: 'wx' });
         await fsp.unlink(norm);
     } catch (e) {
         logDebug(`[FS] testWritePermissions failed for ${dir}: ${e.message}`);
@@ -311,8 +314,9 @@ async function testWritePermissions(dir) {
     }
 }
 
-async function findWritableFallbackFolder() {
+async function findWritableFallbackFolder(preferred) {
     const candidates = [
+        ...(preferred ? [preferred] : []),
         path.join(os.homedir(), 'Downloads', 'MAX Video Downloader'),
         path.join(os.tmpdir(), 'MAX Video Downloader')
     ];

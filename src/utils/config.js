@@ -24,11 +24,12 @@ export const APP_VERSION = process.env.APP_VERSION || version;
 // 2. Paths & Storage
 const isSnap = !!(process.env.SNAP || process.env.SNAP_REVISION) || os.tmpdir().includes('snap');
 const cacheBase = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
-const rawTempDir = isSnap ? path.join(cacheBase, 'mvdcoapp') : path.join(os.tmpdir(), 'mvdcoapp');
+const tempName = IS_LINUX ? `mvdcoapp-${process.getuid()}` : 'mvdcoapp';
+const rawTempDir = isSnap ? path.join(cacheBase, 'mvdcoapp') : path.join(os.tmpdir(), tempName);
 
 let tempDir;
 try {
-    if (!fs.existsSync(rawTempDir)) fs.mkdirSync(rawTempDir, { recursive: true });
+    if (!fs.existsSync(rawTempDir)) fs.mkdirSync(rawTempDir, { recursive: true, mode: 0o700 });
     tempDir = fs.realpathSync(rawTempDir);
 } catch {
     tempDir = rawTempDir;
@@ -39,6 +40,7 @@ export const LOG_FILE = path.join(TEMP_DIR, 'mvdcoapp.log');
 
 // 3. Timeouts & Limits
 export const IDLE_TIMEOUT = 30000;
+export const MAX_NATIVE_RESPONSE_BYTES = 1024 * 1024;
 export const DEFAULT_TOOL_TIMEOUT = 30000;
 export const PREVIEW_TOOL_TIMEOUT = 40000;
 export const LOG_MAX_SIZE = 10 * 1024 * 1024; // 10MB

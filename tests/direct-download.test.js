@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { EventEmitter, once } = require('node:events');
 const fs = require('node:fs/promises');
 const http = require('node:http');
@@ -8,26 +8,47 @@ const path = require('node:path');
 const test = require('node:test');
 const { build } = require('esbuild');
 
-test('native direct download owns its destination and the complete HTTP transfer', { timeout: 10000 }, async t => {
+test('native host preserves destinations and owns tool lifetimes', { timeout: 30000 }, async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mvd-coapp-test-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const tempDir = path.join(dir, 'temp');
+    await fs.mkdir(tempDir);
 
-    const entry = path.join(dir, 'native-host.cjs');
-    await build({
-        entryPoints: [path.join(__dirname, '../src/index.js')],
-        bundle: true, platform: 'node', target: 'node12', outfile: entry,
-        external: ['dbus-next']
-    });
+    const packaged = process.env.MVD_TEST_COAPP;
+    const hostBinary = packaged ? path.join(dir, path.basename(packaged)) : process.execPath;
+    const entry = path.join(dir, 'src', 'native-host.cjs');
+    if (packaged) {
+        await fs.copyFile(packaged, hostBinary);
+        await fs.chmod(hostBinary, 0o755);
+    } else {
+        await build({
+            entryPoints: [path.join(__dirname, '../src/index.js')],
+            bundle: true, platform: 'node', target: 'node12', outfile: entry,
+            external: ['dbus-next']
+        });
+    }
 
     const hosted = new EventEmitter();
     const server = http.createServer((request, response) => {
-        if (request.url === '/forbidden') {
+        if (request.url === '/ffmpeg-input') {
+            hosted.emit('ffmpeg-input', response);
+            return;
+        }
+        assert.equal(request.headers.range, undefined);
+        assert.equal(request.headers['if-range'], undefined);
+        if (request.url === '/range-partial') {
+            response.writeHead(206, { 'content-range': 'bytes 0-3/8' }).end('part');
+        } else if (request.url === '/range-full') {
+            response.writeHead(206, { 'content-range': 'bytes 0-7/8' }).end('partrest');
+        } else if (request.url === '/range-short-body') {
+            response.writeHead(206, { 'content-range': 'bytes 0-7/8' }).end('short');
+        } else if (request.url === '/forbidden') {
             response.writeHead(403, { 'x-fixture': 'blocked', 'set-cookie': 'fixture-response=secret' }).end();
         } else if (request.url === '/broken') {
             response.writeHead(200, { 'content-length': 100 }).write('truncated');
             setTimeout(() => response.destroy(), 25);
         } else if (request.url === '/pause') {
-            response.writeHead(200, { 'content-length': 8 }).write('part');
+            response.writeHead(200, { 'content-length': 8 }).flushHeaders();
             hosted.emit('response', response);
         } else if (request.url === '/redirect') {
             assert.equal(request.headers.authorization, 'fixture-request-secret');
@@ -57,8 +78,10 @@ test('native direct download owns its destination and the complete HTTP transfer
     }
     const baseUrl = `http://127.0.0.1:${server.address().port}`;
     const redirectUrl = `http://127.0.0.1:${redirectTarget.address().port}`;
-    const host = spawn(process.execPath, [entry, 'chrome-extension://kjinbaahkmjgkkedfdgpkkelehofieke/'], {
-        env: { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir }, stdio: ['pipe', 'pipe', 'inherit']
+    const hostArgs = packaged ? [] : [entry];
+    hostArgs.push('chrome-extension://kjinbaahkmjgkkedfdgpkkelehofieke/');
+    const host = spawn(hostBinary, hostArgs, {
+        env: { ...process.env, TMPDIR: tempDir, TMP: tempDir, TEMP: tempDir }, stdio: ['pipe', 'pipe', 'inherit']
     });
     const exited = once(host, 'exit');
     t.after(async () => {
@@ -72,11 +95,13 @@ test('native direct download owns its destination and the complete HTTP transfer
         buffer = Buffer.concat([buffer, chunk]);
         while (buffer.length >= 4) {
             const size = buffer.readUInt32LE();
+            assert.ok(size <= 1024 * 1024, 'frame fits the browser limit');
             if (buffer.length < 4 + size) return;
             const result = JSON.parse(buffer.subarray(4, 4 + size).toString());
             buffer = buffer.subarray(4 + size);
             pending.get(result.id)?.(result);
             pending.delete(result.id);
+            if (result.command) hosted.emit(result.command, result);
         }
     });
 
@@ -100,33 +125,220 @@ test('native direct download owns its destination and the complete HTTP transfer
         allowOverwrite: true, url: baseUrl + source, ...options
     });
     await fs.writeFile(target, 'previous');
+    await fs.chmod(target, 0o600);
     const blocked = await download('/forbidden');
     assert.equal(blocked.httpStatus, 403);
     assert.equal(blocked.responseHeaders['x-fixture'], 'blocked');
     assert.equal(await fs.readFile(target, 'utf8'), 'previous');
     assert.equal((await download('/broken')).success, false);
-    assert.equal(await fs.readFile(target, 'utf8'), 'previous');
+    assert.equal(await fs.readFile(target, 'utf8'), 'truncated');
     assert.equal((await download('/broken', { filename: 'new.mp4', allowOverwrite: false })).success, false);
     await assert.rejects(fs.access(path.join(dir, 'new.mp4')), { code: 'ENOENT' });
+    await fs.writeFile(target, 'previous');
+    assert.equal((await download('/range-partial')).httpStatus, 206);
+    assert.equal(await fs.readFile(target, 'utf8'), 'previous');
+    assert.equal((await download('/range-short-body')).httpStatus, 206);
+    assert.equal(await fs.readFile(target, 'utf8'), 'short');
+    const rangeHeaders = { RaNgE: 'bytes=0-3', 'If-Range': 'fixture' };
+    assert.equal((await download('/range-full', { headers: rangeHeaders })).success, true);
+    assert.equal(await fs.readFile(target, 'utf8'), 'partrest');
+    if (process.platform !== 'win32') assert.equal((await fs.stat(target)).mode & 0o777, 0o600);
+    await fs.writeFile(target, 'previous');
 
     const paused = once(hosted, 'response');
     const canceled = download('/pause');
     await paused;
     const duplicate = await download('/ok');
     assert.equal(duplicate.key, 'EEXIST');
+    assert.equal(duplicate.command, undefined);
+    assert.equal(duplicate.downloadId, undefined);
     await send({ command: 'cancel-download-v2', downloadId: 'fixture' });
     assert.equal((await canceled).canceled, true);
     assert.equal(await fs.readFile(target, 'utf8'), 'previous');
     assert.ok(!(await fs.readdir(dir)).some(name => name.startsWith('.mvd-')));
+
+    const physical = path.join(dir, 'physical');
+    const alias = path.join(dir, 'alias');
+    await fs.mkdir(physical);
+    await fs.symlink(physical, alias, 'junction');
+    await fs.writeFile(path.join(physical, filename), 'protected');
+    const awaitingAlias = once(hosted, 'response');
+    const throughPhysical = download('/pause', { saveDir: physical });
+    await awaitingAlias;
+    const throughAlias = await download('/ok', { downloadId: 'alias', saveDir: alias });
+    assert.notEqual(throughAlias.filename, filename);
+    assert.equal(await fs.readFile(path.join(physical, filename), 'utf8'), 'protected');
+    assert.equal(await fs.readFile(path.join(physical, throughAlias.filename), 'utf8'), 'complete');
+    const upper = filename.toUpperCase();
+    const foldsCase = await fs.access(path.join(physical, upper)).then(() => true, () => false);
+    const caseVariant = await download('/ok', { downloadId: 'case', saveDir: alias, filename: upper });
+    assert.equal(caseVariant.filename === upper, !foldsCase);
+    assert.equal(await fs.readFile(path.join(physical, filename), 'utf8'), 'protected');
+    await send({ command: 'cancel-download-v2', downloadId: 'fixture' });
+    assert.equal((await throughPhysical).canceled, true);
 
     const headers = { Authorization: 'fixture-request-secret', Cookie: 'fixture-request=secret' };
     assert.equal((await download('/same-origin', { headers })).success, true);
     assert.equal(await fs.readFile(target, 'utf8'), 'same');
     assert.equal((await download('/redirect', { headers })).success, true);
     assert.equal(await fs.readFile(target, 'utf8'), 'redirected');
-    const log = await fs.readFile(path.join(dir, 'mvdcoapp', 'mvdcoapp.log'), 'utf8');
-    assert.ok(!log.includes('fixture-request-secret'));
-    assert.ok(!log.includes('fixture-response=secret'));
+    const tempName = process.platform === 'linux' ? `mvdcoapp-${process.getuid()}` : 'mvdcoapp';
+    const logPath = path.join(tempDir, tempName, 'mvdcoapp.log');
+    const log = await fs.readFile(logPath, 'utf8');
+    assert.ok(log.includes('fixture-request-secret'));
+    assert.ok(log.includes('fixture-response=secret'));
+    if (process.platform !== 'win32') {
+        assert.equal((await fs.stat(logPath)).mode & 0o777, 0o600);
+        await fs.chmod(logPath, 0o644);
+        await send({ command: 'get-disk-space', path: dir });
+        assert.equal((await fs.stat(logPath)).mode & 0o777, 0o600);
+    }
+
+    const ffmpeg = process.env.MVD_TEST_FFMPEG;
+    if (ffmpeg) {
+        const installed = path.join(dir, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+        await fs.copyFile(ffmpeg, installed);
+        await fs.chmod(installed, 0o755);
+        const ffmpegDownload = (id, args, options = {}) => send({
+            command: 'download-v2', downloadId: id, saveDir: dir, filename: 'recording.wav',
+            allowOverwrite: true, argsBeforeOutput: ['-y', ...args], ...options
+        });
+        const sample = spawnSync(ffmpeg, [
+            '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000', '-t', '0.1', '-f', 'wav', '-'
+        ]);
+        assert.equal(sample.status, 0, sample.stderr.toString());
+        const latePath = path.join(dir, 'late.wav');
+        const pendingInput = once(hosted, 'ffmpeg-input');
+        const lateDownload = ffmpegDownload('late', ['-i', baseUrl + '/ffmpeg-input'], {
+            filename: 'late.wav', allowOverwrite: false
+        });
+        const [inputResponse] = await pendingInput;
+        await fs.writeFile(latePath, 'EXTERNAL FILE', { flag: 'wx' });
+        inputResponse.end(sample.stdout);
+        const collision = await lateDownload;
+        assert.equal(collision.success, false);
+        assert.equal(collision.key, 'EEXIST');
+        assert.equal(collision.path, undefined);
+        assert.equal(collision.fileExists, false);
+        assert.equal(collision.totalBytes, 0);
+        assert.equal(await fs.readFile(latePath, 'utf8'), 'EXTERNAL FILE');
+
+        const newStarted = once(hosted, 'download-progress');
+        const newRecording = ffmpegDownload('new-recording', [
+            '-re', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000', '-t', '10', '-progress', 'pipe:2'
+        ], { filename: 'new-recording.wav', allowOverwrite: false });
+        assert.equal((await newStarted)[0].downloadId, 'new-recording');
+        const newPath = path.join(dir, 'new-recording.wav');
+        await fs.access(newPath);
+        await send({ command: 'cancel-download-v2', downloadId: 'new-recording' });
+        const newStopped = await newRecording;
+        assert.equal(newStopped.path, newPath);
+        assert.equal(newStopped.canceled, true);
+        assert.equal(spawnSync(ffmpeg, ['-v', 'error', '-i', newPath, '-f', 'null', '-']).status, 0);
+
+        const recording = path.join(dir, 'recording.wav');
+        await fs.writeFile(recording, 'original recording');
+        const started = once(hosted, 'download-progress');
+        const live = ffmpegDownload('live', ['-re', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000', '-t', '10', '-progress', 'pipe:2']);
+        assert.equal((await started)[0].downloadId, 'live');
+        assert.notEqual(await fs.readFile(recording, 'utf8'), 'original recording');
+        await send({ command: 'cancel-download-v2', downloadId: 'live' });
+        const stopped = await live;
+        assert.equal(stopped.canceled, true);
+        assert.ok(stopped.totalBytes > 300);
+        assert.equal(stopped.path, recording);
+        assert.equal(spawnSync(ffmpeg, ['-v', 'error', '-i', stopped.path, '-f', 'null', '-']).status, 0);
+        await fs.writeFile(recording, 'original recording');
+        const failure = await ffmpegDownload('fail', ['-f', 'lavfi', '-i', 'nonexistent_fixture_filter']);
+        assert.equal(failure.success, false);
+        assert.equal(failure.fileExists, false);
+        assert.equal(await fs.readFile(recording, 'utf8'), 'original recording');
+        const success = await ffmpegDownload('done', ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000', '-t', '0.1']);
+        assert.equal(success.success, true);
+        assert.equal(success.path, recording);
+        assert.equal(spawnSync(ffmpeg, ['-v', 'error', '-i', recording, '-f', 'null', '-']).status, 0);
+        await fs.unlink(installed);
+    }
+
+    if (process.platform !== 'win32') {
+        await fs.writeFile(path.join(dir, 'ffmpeg'), `#!/usr/bin/env node
+const fs = require('fs');
+const http = require('http');
+const [mode, argument] = process.argv.slice(2);
+if (mode === 'output' || mode === 'escaped') {
+    const byte = mode === 'escaped' ? 0 : 65;
+    process.stdout.write(Buffer.alloc(192 * 1024, byte));
+} else if (mode === 'preview') {
+    fs.writeFileSync(process.argv.at(-1), argument);
+    console.log(process.argv.at(-1));
+} else if (mode === 'preview-too-large') {
+    fs.writeFileSync(process.argv.at(-1), Buffer.alloc(800 * 1024, 65));
+} else if (mode === 'delayed') {
+    process.on('SIGTERM', () => {
+        setTimeout(() => {
+            http.get(argument, response => {
+                response.pipe(process.stdout);
+                response.on('end', () => process.exitCode = 0);
+            });
+            clearInterval(stayAlive);
+        }, 150);
+    });
+    console.log(process.pid);
+    fs.writeFileSync(process.argv[4], String(process.pid));
+    const stayAlive = setInterval(() => {}, 1000);
+} else if (mode === 'ignore-term') {
+    process.on('SIGTERM', () => {});
+    fs.writeFileSync(argument, String(process.pid));
+    setInterval(() => {}, 1000);
+}
+`, { mode: 0o755 });
+        const tool = (args, options = {}) => send({ command: 'runTool', tool: 'ffmpeg', args, ...options });
+        const output = await tool(['output']);
+        assert.equal(output.stdout, 'A'.repeat(192 * 1024));
+        assert.equal(output.stdoutTruncated, false);
+        const omitted = await tool(['escaped']);
+        assert.equal(omitted.success, true);
+        assert.equal(omitted.stdoutTotalSize, 192 * 1024);
+        assert.equal(omitted.stdoutTruncated, true);
+        const job = { kind: 'preview', output: { format: 'jpeg', temp: true } };
+        const [first, second] = await Promise.all([
+            tool(['preview', 'first'], { job }),
+            tool(['preview', 'second'], { job })
+        ]);
+        assert.notEqual(first.stdout, second.stdout);
+        assert.equal(path.extname(first.stdout.trim()), '.jpeg');
+        assert.ok(first.data.previewUrl.endsWith(Buffer.from('first').toString('base64')));
+        assert.ok(second.data.previewUrl.endsWith(Buffer.from('second').toString('base64')));
+        assert.equal((await tool(['preview-too-large'], { job })).key, 'EOVERFLOW');
+        for (const preview of [first, second]) {
+            await assert.rejects(fs.access(path.dirname(preview.stdout.trim())), { code: 'ENOENT' });
+        }
+
+        const delayedPid = path.join(dir, 'delayed.pid');
+        const delayed = await tool(['delayed', 'manifest-token', delayedPid], {
+            timeoutMs: 500,
+            inlineInputs: [{ token: 'manifest-token', format: 'hls', content: '#EXTM3U fixture' }]
+        });
+        assert.equal(delayed.key, 'ETIMEDOUT');
+        assert.ok(delayed.stdout.endsWith('#EXTM3U fixture'));
+        const diagnostic = await fs.readFile(logPath, 'utf8');
+        assert.ok(diagnostic.includes('[Tools] Executing:'));
+        assert.ok(diagnostic.includes('[Tools] Serving inline hls manifest'));
+        assert.ok(diagnostic.includes('[embedded preview,'));
+        assert.throws(() => process.kill(Number(delayed.stdout.split('\n')[0]), 0), { code: 'ESRCH' });
+
+        const stubbornPid = path.join(dir, 'stubborn.pid');
+        const stubborn = await tool(['ignore-term', stubbornPid], { timeoutMs: 500 });
+        assert.equal(stubborn.key, 'ETIMEDOUT');
+        assert.equal(stubborn.signal, 'SIGKILL');
+        const pid = Number(await fs.readFile(stubbornPid, 'utf8'));
+        assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+    }
+
+    await fs.appendFile(logPath, 'old diagnostic entry\n'.repeat(550000) + 'recent diagnostic entry\n');
+    for (let i = 0; i < 55; i++) await send({ command: 'fixture-rotation' });
+    assert.ok((await fs.stat(logPath)).size < 6 * 1024 * 1024);
+    assert.ok((await fs.readFile(logPath, 'utf8')).includes('recent diagnostic entry'));
 
     // An invalid command must not release the still-running valid command on EOF.
     const draining = once(hosted, 'response');
@@ -136,7 +348,7 @@ test('native direct download owns its destination and the complete HTTP transfer
     host.stdin.end();
     await new Promise(resolve => setTimeout(resolve, 150));
     assert.equal(host.exitCode, null);
-    response.end('rest');
+    response.end('partrest');
     assert.deepEqual(await exited, [0, null]);
     assert.equal(await fs.readFile(path.join(dir, 'drained.mp4'), 'utf8'), 'partrest');
 });

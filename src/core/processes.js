@@ -5,6 +5,18 @@ const allProcesses = new Set();
 const processingTasks = new Set();
 let isShuttingDown = false;
 let onProcessCountChange = null;
+const terminating = new Set();
+
+export function terminate(child) {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null || terminating.has(child)) return;
+    terminating.add(child);
+    const force = setTimeout(() => child.kill('SIGKILL'), 2000);
+    child.once('exit', () => {
+        clearTimeout(force);
+        terminating.delete(child);
+    });
+    child.kill(IS_WINDOWS ? 'SIGKILL' : 'SIGTERM');
+}
 
 export function setProcessCountCallback(cb) {
     onProcessCountChange = cb;
@@ -33,21 +45,15 @@ export function register(child, options = {}) {
         if (onProcessCountChange) onProcessCountChange(allProcesses.size);
     };
     child.once('close', cleanup);
-    child.once('error', cleanup);
+    if (isShuttingDown) terminate(child);
 }
 
 export function killAll(reason = 'shutdown') {
     if (isShuttingDown) return;
     isShuttingDown = true;
 
-    logDebug(`[Processes] Killing all (${allProcesses.size}) processes. Reason: ${reason}`);
-    allProcesses.forEach(child => {
-        if (!child.killed) {
-            child.kill(IS_WINDOWS ? 'SIGKILL' : 'SIGTERM');
-        }
-    });
-    allProcesses.clear();
-    processingTasks.clear();
+    logDebug(`[Processes] Stopping ${allProcesses.size} processes. Reason: ${reason}`);
+    allProcesses.forEach(terminate);
 }
 
 /**
@@ -59,21 +65,18 @@ export function clearProcessing(reason = 'cache clear') {
     if (count === 0) return 0;
 
     logDebug(`[Processes] Clearing ${count} processing tasks. Reason: ${reason}`);
-    processingTasks.forEach(child => {
-        if (!child.killed) {
-            child.kill(IS_WINDOWS ? 'SIGKILL' : 'SIGTERM');
-        }
-    });
+    processingTasks.forEach(terminate);
     processingTasks.clear();
     return count;
 }
 
-// Global Lifecycle
-process.on('exit', () => killAll('exit'));
-process.on('SIGINT', () => { killAll('SIGINT'); process.exit(0); });
-process.on('SIGTERM', () => { killAll('SIGTERM'); process.exit(0); });
+// At process exit there is no event loop left to wait for graceful termination.
+process.on('exit', () => {
+    for (const child of allProcesses) {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    }
+});
 process.on('uncaughtException', (err) => {
     logDebug('[Processes] Uncaught Exception:', err?.message || err);
-    killAll('uncaughtException');
     process.exit(1);
 });

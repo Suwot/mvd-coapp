@@ -1,9 +1,9 @@
 import os from 'os';
 import path from 'path';
 import { promises as fs, realpathSync } from 'fs';
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { logDebug } from '../utils/utils';
-import { getLinuxModalCommand } from './linux-dialog';
+import { getLinuxInstallerDialog } from './linux-dialog';
 
 const MANIFEST_NAME = 'pro.maxvideodownloader.coapp.json';
 
@@ -364,7 +364,7 @@ export async function uninstall(fromDialog = false) {
 
     if (removed.length > 0) {
       logDebug(`[Installer] Total removed: ${removed.length}`);
-      await showLinuxDialog(removed, true, scope, fromDialog);
+      await showLinuxDialog(removed, true, scope);
     }
     return;
   }
@@ -385,7 +385,7 @@ export async function uninstall(fromDialog = false) {
   if (removed.length > 0) {
     logDebug(`[Installer] Total removed: ${removed.length}`);
     if (platform === 'darwin') await showMacOSDialog(removed, true, scope, fromDialog);
-    else if (platform === 'linux') await showLinuxDialog(removed, true, scope, fromDialog);
+    else if (platform === 'linux') await showLinuxDialog(removed, true, scope);
   }
 }
 
@@ -416,19 +416,18 @@ async function showMacOSDialog(browsers, wasUninstall, scope, fromDialog = false
   });
 }
 
-async function showLinuxDialog(browsers, wasUninstall, scope, fromDialog = false) {
+async function showLinuxDialog(browsers, wasUninstall, scope) {
   const list = browsers.map(b => `• ${b.name}`).join('\n');
   const text = `${wasUninstall ? 'Removed from' : 'Installed for'} ${browsers.length} browser(s):\n\n${list}\n\nScope: ${scope}`;
-  const cmd = getLinuxModalCommand(wasUninstall ? 'info' : 'question', text, 'MAX Video Downloader CoApp');
-  if (!cmd) { console.log(text); return; }
+  const dialog = getLinuxInstallerDialog(text, 'MAX Video Downloader CoApp', !wasUninstall);
+  if (!dialog) { console.log(text); return; }
 
-  return new Promise((resolve) => {
-    const child = spawn(cmd.cmd, cmd.args);
-    child.on('close', async (code) => {
-      if (!wasUninstall && code !== 0 && !fromDialog) {
-        await uninstall(true);
-      }
-      resolve();
+  const selected = await new Promise(resolve => {
+    execFile(dialog.cmd, dialog.args, (error, stdout, stderr) => {
+      if (error) logDebug('[Installer] Linux dialog result:', error.code, error.signal, error.message, stderr);
+      const code = error ? error.code : 0;
+      resolve(!error?.signal && !error?.killed && dialog.choseUninstall?.(code, stdout) === true);
     });
   });
+  if (selected) await uninstall(true);
 }

@@ -225,27 +225,26 @@ expected_file_regex_for_target() {
 	esac
 }
 
-# Validate a single binary path using `file`. Non-blocking.
-# Logs OK/WARN; never exits non-zero.
+# Reject missing binaries and architecture mismatches before packaging or caching.
 validate_binary_file() {
 	local target="$1"
 	local path="$2"
 
 	if [[ ! -e "$path" ]]; then
-		log_warn "binary-check: MISSING $(basename "$path")"
-		return 0
+		log_error "binary-check: MISSING $(basename "$path")"
+		return 1
 	fi
 
 	if ! command -v file >/dev/null 2>&1; then
-		log_warn "binary-check: 'file' command not found; skipping validation for $(basename "$path")"
-		return 0
+		log_error "binary-check: 'file' command required to validate $(basename "$path")"
+		return 1
 	fi
 
 	local expected
 	expected=$(expected_file_regex_for_target "$target")
 	if [[ -z "$expected" ]]; then
-		log_warn "binary-check: unknown target '$target'; skipping validation for $(basename "$path")"
-		return 0
+		log_error "binary-check: unknown target '$target'"
+		return 1
 	fi
 
 	local desc
@@ -262,7 +261,8 @@ validate_binary_file() {
 	if echo "$desc_full" | grep -Eiq "$expected"; then
 		log_info "binary-check: OK $(basename "$path") -> $desc_log"
 	else
-		log_warn "binary-check: WARN $(basename "$path") -> $desc_log (expected: $expected)"
+		log_error "binary-check: $(basename "$path") -> $desc_log (expected: $expected)"
+		return 1
 	fi
 
 	return 0
@@ -343,9 +343,10 @@ build_binary() {
 	log_info "  -> Copying FFmpeg binaries from $ffmpeg_plat..."
 	if [[ -d "$ffmpeg_src" && -f "$ffmpeg_src/ffmpeg$ext" ]]; then
 		cp "$ffmpeg_src/ffmpeg$ext" "$build_dir/"
-		validate_binary_file "$target" "$build_dir/ffmpeg$ext" || true
+		validate_binary_file "$target" "$build_dir/ffmpeg$ext"
 	else
-		log_warn "FFmpeg binaries not found in $ffmpeg_src. Build will lack ffmpeg!"
+		log_error "FFmpeg binary not found in $ffmpeg_src."
+		return 1
 	fi
 
 	# 3. Build Helpers (Diskspace)
@@ -355,7 +356,7 @@ build_binary() {
 
 	if [[ -f "$bin_diskspace" ]]; then
 		cp "$bin_diskspace" "$build_diskspace"
-		validate_binary_file "$target" "$build_diskspace" || true
+		validate_binary_file "$target" "$build_diskspace"
 	else
 		log_info "  -> Compiling diskspace helper..."
 		if [[ ! -f "$diskspace_src" ]]; then
@@ -412,16 +413,17 @@ EOF
 			"$res_compiler" "$res_rc" -o "$res_obj"
 
 			# Compile with resource and PE mitigations
-			"$compiler" "$diskspace_src" "$res_obj" $extra_cxx_flags -static -Wl,--major-subsystem-version,6,--minor-subsystem-version,0 -o "$temp_diskspace"
+			"$compiler" "$diskspace_src" "$res_obj" $extra_cxx_flags -municode -static -Wl,--major-subsystem-version,6,--minor-subsystem-version,0 -o "$temp_diskspace"
 		elif is_mac "$target"; then
 			xcrun clang++ "$diskspace_src" $extra_cxx_flags -arch "$mac_arch" -mmacosx-version-min="$mac_min_version" -isysroot "$mac_sdk" -stdlib=libc++ -o "$temp_diskspace"
 		elif is_linux "$target"; then
 			g++ -std=c++11 "$diskspace_src" $extra_cxx_flags -o "$temp_diskspace"
 		fi
 
+		validate_binary_file "$target" "$temp_diskspace"
 		mv "$temp_diskspace" "$bin_diskspace"
 		cp "$bin_diskspace" "$build_diskspace"
-		validate_binary_file "$target" "$build_diskspace" || true
+		validate_binary_file "$target" "$build_diskspace"
 	fi
 
 	# 4. Build Helpers (FileUI)
@@ -440,6 +442,7 @@ EOF
 				return 1
 			fi
 			chmod +x "$temp_fileui"
+			validate_binary_file "$target" "$temp_fileui"
 			mv -f "$temp_fileui" "$bin_fileui"
 		fi
 		cp "$bin_fileui" "$build_fileui"
@@ -449,7 +452,7 @@ EOF
 
 		if [[ -f "$bin_fileui" ]]; then
 			cp "$bin_fileui" "$build_fileui"
-			validate_binary_file "$target" "$build_fileui" || true
+			validate_binary_file "$target" "$build_fileui"
 		else
 			log_info "  -> Compiling fileui helper..."
 			if [[ ! -f "$fileui_src" ]]; then
@@ -504,9 +507,10 @@ EOF
 			local temp_fileui="$bin_fileui.tmp"
 			# Compile with resource and PE mitigations
 			"$compiler" "$fileui_src" "$res_obj" $extra_cxx_flags -fno-exceptions -fno-rtti -lole32 -luuid -lshell32 -lshlwapi -Wl,--major-subsystem-version,6,--minor-subsystem-version,0 -o "$temp_fileui"
+			validate_binary_file "$target" "$temp_fileui"
 			mv "$temp_fileui" "$bin_fileui"
 			cp "$bin_fileui" "$build_fileui"
-			validate_binary_file "$target" "$build_fileui" || true
+			validate_binary_file "$target" "$build_fileui"
 		fi
 	fi
 
@@ -531,7 +535,7 @@ EOF
 		exit 1
 	fi
 	chmod +x "$build_dir/$binary_name"
-	validate_binary_file "$target" "$build_dir/$binary_name" || true
+	validate_binary_file "$target" "$build_dir/$binary_name"
 	if [[ -n "$bundled_dir" ]]; then
 		rm -rf "$bundled_dir"
 		bundled_dir=""

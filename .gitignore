@@ -8,6 +8,7 @@ host
 # Node modules and miscellaneous
 node_modules/
 research/
+AGENTS.md
 
 # OS files
 .DS_Store

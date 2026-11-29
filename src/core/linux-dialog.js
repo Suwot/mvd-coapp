@@ -3,93 +3,87 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { logDebug, CoAppError } from '../utils/utils';
-import { pathToFileURL, fileURLToPath } from 'url';
+import { fileURLToPath } from 'url';
+import { randomBytes } from 'crypto';
 
-let sessionBus = null;
+const pendingDialogs = new Set();
 
-function getSessionBus() {
-    if (!sessionBus) {
-        const dbus = require('dbus-next');
-        sessionBus = dbus.sessionBus();
-    }
-    return sessionBus;
-}
-
-let portalAvailable = null;
-
-function isPortalAvailable() {
-    if (portalAvailable !== null) return portalAvailable;
-    try {
-        if (!process.env.DBUS_SESSION_BUS_ADDRESS) {
-            portalAvailable = false;
-            return false;
-        }
-        require('dbus-next');
-        getSessionBus();
-        portalAvailable = true;
-    } catch (error) {
-        logDebug('Portal not available:', error.message);
-        portalAvailable = false;
-    }
-    return portalAvailable;
+export function cancelLinuxDialogs() {
+    for (const cancel of pendingDialogs) cancel();
 }
 
 async function tryPortalDialog(type, options) {
-    if (!isPortalAvailable()) return { failed: true };
+    if (!process.env.DBUS_SESSION_BUS_ADDRESS) return null;
 
+    let bus;
+    let timer;
+    let handle;
+    let cancel;
+    let owner;
     try {
-        const dbus = require('dbus-next');
-        const Variant = dbus.Variant;
-        const bus = getSessionBus();
-
-        const portal = await bus.getProxyObject('org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop');
-        const fileChooser = portal.getInterface('org.freedesktop.portal.FileChooser');
-
-        const handleToken = `mvd_${Date.now()}`;
-        const options_dbus = {
-            handle_token: new Variant('s', handleToken),
-            modal: new Variant('b', true),
-            multiple: new Variant('b', false)
-        };
-
-        if (type === 'directory') {
-            options_dbus.directory = new Variant('b', true);
-        } else if (options.defaultName) {
-            options_dbus.current_name = new Variant('s', options.defaultName);
-        }
-
-        if (options.defaultPath && fs.existsSync(options.defaultPath)) {
-            options_dbus.current_folder = new Variant('s', pathToFileURL(options.defaultPath).href);
-        }
-
-        const method = type === 'directory' ? 'OpenFile' : 'SaveFile';
-        const requestPath = await fileChooser[method]('', options.title || (type === 'directory' ? 'Choose Directory' : 'Save As'), options_dbus);
-
-        const request = await bus.getProxyObject('org.freedesktop.portal.Desktop', requestPath);
-        const reqInterface = request.getInterface('org.freedesktop.portal.Request');
-
-        const response = await new Promise((resolve) => {
-            const handler = (responseCode, results) => {
-                clearTimeout(timeout);
-                resolve({ responseCode, results });
-            };
-            reqInterface.once('Response', handler);
-            const timeout = setTimeout(() => {
-                reqInterface.removeListener('Response', handler);
-                resolve({ responseCode: -1, results: {} });
-            }, 600000);
+        const { sessionBus, Variant, Message, MessageType } = require('dbus-next');
+        bus = sessionBus();
+        const desktop = 'org.freedesktop.portal.Desktop';
+        const requestInterface = 'org.freedesktop.portal.Request';
+        const received = new Map();
+        let receiveResponse;
+        let interrupt;
+        const interrupted = new Promise((_, reject) => { interrupt = reject; });
+        const wait = promise => Promise.race([promise, interrupted]);
+        cancel = () => interrupt(new CoAppError('Dialog cancelled', 'USER_CANCELLED'));
+        pendingDialogs.add(cancel);
+        timer = setTimeout(() => interrupt(new CoAppError('File chooser timed out', 'ETIMEDOUT')), 290000);
+        const response = new Promise(resolve => { receiveResponse = resolve; });
+        bus.on('error', interrupt);
+        bus.on('message', message => {
+            if (message.type !== MessageType.SIGNAL || message.sender !== owner
+                || message.interface !== requestInterface || message.member !== 'Response') return;
+            if (handle === message.path) receiveResponse(message.body);
+            else if (!handle) received.set(message.path, message.body);
         });
 
-        if (response.responseCode === 0 && response.results.uris?.value?.length > 0) {
-            const uri = response.results.uris.value[0];
-            if (typeof uri === 'string' && uri.startsWith('file://')) {
-                return { path: fileURLToPath(uri) };
-            }
+        const dbusCall = (member, value) => bus.call(new Message({
+            destination: 'org.freedesktop.DBus', path: '/org/freedesktop/DBus',
+            interface: 'org.freedesktop.DBus', member, signature: 's', body: [value]
+        }));
+        const portal = await wait(bus.getProxyObject(desktop, '/org/freedesktop/portal/desktop'));
+        const fileChooser = portal.getInterface('org.freedesktop.portal.FileChooser');
+        [owner] = (await wait(dbusCall('GetNameOwner', desktop))).body;
+        const handleToken = `mvd_${randomBytes(12).toString('hex')}`;
+        const chooserOptions = {
+            handle_token: new Variant('s', handleToken),
+            modal: new Variant('b', true)
+        };
+        if (type === 'directory') chooserOptions.directory = new Variant('b', true);
+        else if (options.defaultName) chooserOptions.current_name = new Variant('s', options.defaultName);
+        if (options.defaultPath && fs.existsSync(options.defaultPath)) {
+            chooserOptions.current_folder = new Variant('ay', Buffer.from(path.resolve(options.defaultPath) + '\0'));
         }
-        return { cancelled: true };
+
+        // Await the match before calling the chooser. A response can precede the method reply.
+        await wait(dbusCall('AddMatch', `type='signal',sender='${owner}',interface='${requestInterface}',member='Response'`));
+        const method = type === 'directory' ? 'OpenFile' : 'SaveFile';
+        handle = await wait(fileChooser[method]('', options.title, chooserOptions));
+        const earlyResponse = received.get(handle);
+        received.clear();
+        if (earlyResponse) receiveResponse(earlyResponse);
+        const [code, results] = await wait(response);
+        if (code === 1) throw new CoAppError('Dialog cancelled', 'USER_CANCELLED');
+        const uri = results.uris?.value?.[0];
+        if (code !== 0 || typeof uri !== 'string' || !uri.startsWith('file://')) {
+            throw new CoAppError('File chooser did not return a local path', 'EIO');
+        }
+        return fileURLToPath(uri);
     } catch (error) {
         logDebug('Portal dialog failed:', error.message);
-        return { failed: true };
+        if (handle || error.key === 'USER_CANCELLED' || error.key === 'ETIMEDOUT') {
+            throw new CoAppError('Dialog cancelled', 'USER_CANCELLED');
+        }
+        return null;
+    } finally {
+        clearTimeout(timer);
+        pendingDialogs.delete(cancel);
+        bus?.disconnect();
     }
 }
 
@@ -163,38 +157,34 @@ function runDirectTool(tool, type, options) {
 
 export async function getLinuxDialog(type, title, defaultPath, defaultName) {
     const options = { title, defaultPath, defaultName };
-    const portalResult = await tryPortalDialog(type, options);
-    if (portalResult.path) return { cmd: 'echo', args: [portalResult.path] };
-    if (portalResult.cancelled) throw new CoAppError('Dialog cancelled', 'USER_CANCELLED');
+    const selectedPath = await tryPortalDialog(type, options);
+    if (selectedPath) return { selectedPath };
 
     const tool = pickDirectTool();
     if (tool) return runDirectTool(tool, type, options);
 
-    const fallbackPath = resolveDownloads();
-    return { cmd: 'echo', args: [fallbackPath] };
+    const downloads = resolveDownloads();
+    return type === 'directory' ? { selectedPath: downloads } : { fallbackDirectory: downloads };
 }
 
-export function getLinuxModalCommand(type, text, title) {
-    const tool = pickDirectTool();
-    if (!tool) return null;
+export function getLinuxInstallerDialog(text, title, canUninstall) {
+    const cmd = pickDirectTool();
+    if (!cmd) return null;
+    const args = cmd === 'kdialog'
+        ? ['--msgbox', text, '--title', title]
+        : ['--info', '--text=' + text, '--title=' + title, '--width=350'];
+    if (!canUninstall) return { cmd, args };
 
-    const args = (() => {
-        switch (tool) {
-            case 'zenity':
-                return type === 'info' 
-                    ? ['--info', '--text=' + text, '--title=' + title, '--width=350']
-                    : ['--question', '--text=' + text, '--title=' + title, '--ok-label=OK', '--cancel-label=Uninstall', '--width=350'];
-            case 'kdialog':
-                return type === 'info'
-                    ? ['--msgbox', text, '--title', title]
-                    : ['--yesno', text, '--title', title, '--yes-label', 'OK', '--no-label', 'Uninstall'];
-            case 'yad':
-                return type === 'info'
-                    ? ['--info', '--text=' + text, '--title=' + title, '--button=OK:0', '--width=350']
-                    : ['--question', '--text=' + text, '--title=' + title, '--button=Uninstall:1', '--button=OK:0', '--width=350'];
-            default:
-                return [];
-        }
-    })();
-    return { cmd: tool, args };
+    switch (cmd) {
+        case 'zenity':
+            return { cmd, args: [...args, '--ok-label=OK', '--extra-button=Uninstall'],
+                choseUninstall: (code, output) => [0, 1, 127].includes(code) && output.trim() === 'Uninstall' };
+        case 'kdialog':
+            // The Yes/No exit status is ambiguous on older versions. A menu returns the selected tag.
+            return { cmd, args: ['--title', title, '--default', 'ok', '--menu', text, 'ok', 'OK', 'uninstall', 'Uninstall'],
+                choseUninstall: (code, output) => code === 0 && output.trim() === 'uninstall' };
+        case 'yad':
+            return { cmd, args: [...args, '--button=Uninstall:42', '--button=OK:0', '--response=0'],
+                choseUninstall: code => code === 42 };
+    }
 }

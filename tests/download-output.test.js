@@ -5,9 +5,9 @@ const { join } = require('node:path');
 const test = require('node:test');
 
 const source = readFileSync(join(__dirname, '../src/handlers/tools.js'), 'utf8');
-const captureSource = source.slice(source.indexOf('const truncateOutput'), source.indexOf('async function closeServer'));
+const captureSource = source.slice(source.indexOf('function createOutputCapture'), source.indexOf('async function closeServer'));
 const headSize = 128 * 1024;
-const createCapture = new Function('MAX_HEAD_TAIL', 'Buffer', `${captureSource}\nreturn createDownloadOutputCapture;`)(headSize, Buffer);
+const createCapture = new Function('MAX_HEAD_TAIL', 'Buffer', `${captureSource}\nreturn createOutputCapture;`)(headSize, Buffer);
 
 for (const sizeKiB of [128, 192, 256, 513]) {
     test(`download output at ${sizeKiB} KiB`, () => {

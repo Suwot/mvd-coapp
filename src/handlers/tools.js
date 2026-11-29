@@ -3,57 +3,54 @@ import http from 'http';
 import fs, { promises as fsp } from 'fs';
 import path from 'path';
 import { logDebug, getFullEnv, CoAppError, checkBinaries } from '../utils/utils';
-import { TEMP_DIR, DEFAULT_TOOL_TIMEOUT, PREVIEW_TOOL_TIMEOUT } from '../utils/config';
-import { register } from '../core/processes';
+import { TEMP_DIR, DEFAULT_TOOL_TIMEOUT, PREVIEW_TOOL_TIMEOUT, MAX_NATIVE_RESPONSE_BYTES } from '../utils/config';
+import { register, terminate } from '../core/processes';
 
 const MAX_HEAD_TAIL = 128 * 1024; // 128KB
 const STDERR_PROGRESS_FLUSH_MS = 500;
 const SIGTERM_STDERR_MARKER = 'received signal 15';
+const NO_VIDEO_MARKER = 'Output file does not contain any stream';
+const MAX_PREVIEW_BYTES = Math.floor((MAX_NATIVE_RESPONSE_BYTES - 4096) / 4) * 3;
 const LOOPBACK_HOST = '127.0.0.1';
 
-const truncateOutput = (buffer, prefix, totalBytes = buffer.length) => {
-    const truncated = totalBytes > 2 * MAX_HEAD_TAIL;
-    const head = buffer.subarray(0, MAX_HEAD_TAIL).toString('utf8');
-    const tail = truncated ? buffer.subarray(-MAX_HEAD_TAIL).toString('utf8') : '';
-    const marker = truncated ? `\n...[truncated ${totalBytes - 2 * MAX_HEAD_TAIL} bytes]...\n` : '';
-    return { [prefix]: head + marker + tail, [prefix + 'Truncated']: truncated, [prefix + 'TotalSize']: totalBytes };
-};
-
-function createDownloadOutputCapture(prefix) {
+function createOutputCapture(prefix, limit = MAX_HEAD_TAIL) {
     let head;
     let tail;
     let tailOffset = 0;
     let totalBytes = 0;
 
     return {
-        append(text) {
-            let bytes = Buffer.from(text, 'utf8');
+        append(bytes) {
+            if (!Buffer.isBuffer(bytes)) bytes = Buffer.from(bytes, 'utf8');
             const chunkBytes = bytes.length;
-            if (totalBytes < MAX_HEAD_TAIL) {
-                head ||= Buffer.allocUnsafe(MAX_HEAD_TAIL);
+            if (totalBytes < limit && chunkBytes) {
+                head ||= Buffer.allocUnsafe(limit);
                 bytes = bytes.subarray(bytes.copy(head, totalBytes));
             }
             totalBytes += chunkBytes;
             if (!bytes.length) return;
 
-            tail ||= Buffer.allocUnsafe(MAX_HEAD_TAIL);
-            if (bytes.length >= MAX_HEAD_TAIL) {
-                bytes.copy(tail, 0, bytes.length - MAX_HEAD_TAIL);
+            tail ||= Buffer.allocUnsafe(limit);
+            if (bytes.length >= limit) {
+                bytes.copy(tail, 0, bytes.length - limit);
                 tailOffset = 0;
                 return;
             }
             const written = bytes.copy(tail, tailOffset);
             bytes.copy(tail, 0, written);
-            tailOffset = (tailOffset + bytes.length) % MAX_HEAD_TAIL;
+            tailOffset = (tailOffset + bytes.length) % limit;
         },
         read() {
-            const prefixBytes = head ? head.subarray(0, totalBytes) : Buffer.alloc(0);
-            if (totalBytes > 2 * MAX_HEAD_TAIL) {
-                const buffer = Buffer.concat([prefixBytes, tail.subarray(tailOffset), tail.subarray(0, tailOffset)]);
-                return truncateOutput(buffer, prefix, totalBytes);
+            const first = head ? head.subarray(0, totalBytes) : Buffer.alloc(0);
+            const truncated = totalBytes > 2 * limit;
+            let text;
+            if (truncated) {
+                const last = Buffer.concat([tail.subarray(tailOffset), tail.subarray(0, tailOffset)]);
+                text = first.toString('utf8') + `\n...[truncated ${totalBytes - 2 * limit} bytes]...\n` + last.toString('utf8');
+            } else {
+                text = (tail ? Buffer.concat([first, tail.subarray(0, totalBytes - limit)]) : first).toString('utf8');
             }
-            const buffer = tail ? Buffer.concat([prefixBytes, tail.subarray(0, totalBytes - MAX_HEAD_TAIL)]) : prefixBytes;
-            return { [prefix]: buffer.toString('utf8'), [prefix + 'Truncated']: false, [prefix + 'TotalSize']: totalBytes };
+            return { [prefix]: text, [prefix + 'Truncated']: truncated, [prefix + 'TotalSize']: totalBytes };
         }
     };
 }
@@ -68,6 +65,7 @@ async function startManifestLoopbackServer(manifestEntries) {
     return new Promise((resolve, reject) => {
         const entryByPath = new Map(manifestEntries.map(entry => [entry.routePath, entry]));
         const server = http.createServer((req, res) => {
+            res.setHeader('Connection', 'close');
             let requestPath = '/';
             try {
                 requestPath = new URL(req.url || '/', `http://${LOOPBACK_HOST}`).pathname;
@@ -97,7 +95,6 @@ async function startManifestLoopbackServer(manifestEntries) {
 
             res.end(entry.content);
         });
-        server.keepAliveTimeout = 0;
         server.headersTimeout = 5000;
 
         server.once('error', reject);
@@ -170,7 +167,7 @@ async function stageInlineManifestInputs(args, inlineInputs = []) {
                 for (const argIndex of entry.argIndexes) {
                     stagedArgs[argIndex] = servedUrl;
                 }
-                logDebug(`[Tools] Serving inline ${entry.format} manifest`);
+                logDebug(`[Tools] Serving inline ${entry.format} manifest`, { url: servedUrl, argIndexes: entry.argIndexes, bytes: entry.byteLength });
             }
         }
     } catch (error) {
@@ -193,162 +190,112 @@ export async function handleRunTool(params, responder, hooks = {}) {
     const { tool, args, timeoutMs, job, progressCommand, inlineInputs } = params;
     const { onSpawn, onStderr } = hooks;
     
+    let previewDir;
+    let outputPath;
+    let stagedInputs;
+    let keepPreview = false;
     try {
-        if (tool !== 'ffmpeg') {
-            throw new CoAppError(`Invalid tool: ${tool}`, 'EINVAL');
-        }
-
+        if (tool !== 'ffmpeg') throw new CoAppError(`Invalid tool: ${tool}`, 'EINVAL');
         const toolPath = checkBinaries('ffmpeg');
-
-        let finalArgs = [...args];
-        let outputPath = null;
-
-        if (job?.kind === 'preview' && job?.output) {
-            const format = job.output.format || 'jpg';
-            outputPath = path.join(TEMP_DIR, `preview-${Date.now()}.${format}`);
+        const finalArgs = [...args];
+        const format = job?.output?.format || 'jpg';
+        if (job?.kind === 'preview' && job.output) {
+            if (typeof format !== 'string' || /[/\\]/.test(format) || format.includes('\0')) {
+                throw new CoAppError('Invalid preview file extension', 'EINVAL');
+            }
+            previewDir = await fsp.mkdtemp(path.join(TEMP_DIR, 'preview-'));
+            outputPath = path.join(previewDir, `preview.${format}`);
             finalArgs.push('-y', outputPath);
         }
 
-        const stagedInputs = await stageInlineManifestInputs(finalArgs, inlineInputs);
-        finalArgs = stagedInputs.args;
-
+        stagedInputs = await stageInlineManifestInputs(finalArgs, inlineInputs);
         const fallbackTimeout = job?.kind === 'preview' ? PREVIEW_TOOL_TIMEOUT : DEFAULT_TOOL_TIMEOUT;
         const effectiveTimeout = typeof timeoutMs === 'number' ? timeoutMs : (job?.kind === 'download' ? 0 : fallbackTimeout);
+        const stdout = createOutputCapture('stdout');
+        const stderr = createOutputCapture('stderr');
+        let progress;
+        let progressTimer;
+        let stderrSuffix = '';
+        let receivedSigterm = false;
+        let noVideoStream = false;
+        const flushProgress = () => {
+            clearTimeout(progressTimer);
+            progressTimer = null;
+            if (progress) responder.send({ command: progressCommand, downloadId: job?.id, chunk: progress.read().chunk });
+            progress = null;
+        };
 
-        logDebug(`[Tools] Executing ${tool}${job ? ` (${job.kind})` : ''}`);
+        logDebug('[Tools] Executing:', { command: toolPath, args: stagedInputs.args, job });
+        const child = spawn(toolPath, stagedInputs.args, { env: getFullEnv() });
+        const result = await new Promise(resolve => {
+            let timedOut = false;
+            let spawnError;
+            child.on('error', err => {
+                if (!child.pid) spawnError = err;
+                logDebug('[Tools] Process error:', err.code, err.message);
+            });
+            child.stdout.on('data', bytes => stdout.append(bytes));
+            child.stderr.on('data', bytes => {
+                stderr.append(bytes);
+                const text = stderrSuffix + bytes.toString('utf8');
+                receivedSigterm ||= text.includes(SIGTERM_STDERR_MARKER);
+                noVideoStream ||= text.includes(NO_VIDEO_MARKER);
+                stderrSuffix = text.slice(1 - NO_VIDEO_MARKER.length);
+                if (onStderr) onStderr(bytes);
+                if (progressCommand) {
+                    progress ||= createOutputCapture('chunk', 32 * 1024);
+                    progress.append(bytes);
+                    if (!progressTimer) progressTimer = setTimeout(flushProgress, STDERR_PROGRESS_FLUSH_MS);
+                }
+            });
 
-        return new Promise((resolve) => {
-            let stagedInputsCleaned = false;
-            let settled = false;
-            const cleanupStagedInputs = async () => {
-                if (stagedInputsCleaned) return;
-                stagedInputsCleaned = true;
-                await stagedInputs.cleanup();
-            };
-            const finish = async (result) => {
-                if (settled) return;
-                settled = true;
-                if (timeoutHandle) clearTimeout(timeoutHandle);
-                if (stderrTimer) flushStderr();
-                await cleanupStagedInputs();
-                resolve(result);
-            };
-            const child = spawn(toolPath, finalArgs, { env: getFullEnv() });
+            const timer = effectiveTimeout > 0 ? setTimeout(() => {
+                if (child.exitCode !== null || child.signalCode !== null) return;
+                timedOut = true;
+                logDebug('[Tools] Execution timed out:', { tool, job, timeoutMs: effectiveTimeout });
+                terminate(child);
+            }, effectiveTimeout) : null;
+
+            child.once('close', (code, signal) => {
+                clearTimeout(timer);
+                flushProgress();
+                logDebug('[Tools] Process closed:', { tool, job, code, signal });
+                const output = { ...stdout.read(), ...stderr.read() };
+                if (timedOut) {
+                    resolve({ success: false, timeout: true, ...output, code: null, signal: signal || 'SIGTERM', key: 'ETIMEDOUT' });
+                } else if (spawnError) {
+                    resolve({ success: false, error: spawnError.message, key: spawnError.code === 'ENOENT' ? 'ENOENT' : 'EIO', ...output });
+                } else {
+                    const key = signal || child.killed || receivedSigterm ? 'USER_CANCELLED' : code !== 0 ? 'EIO' : null;
+                    resolve({ success: code === 0, code, signal, ...output, ...(key ? { key } : {}) });
+                }
+            });
             register(child, job?.kind !== 'download' ? { type: 'processing' } : {});
             if (onSpawn) onSpawn(child);
-
-            let stdout = '';
-            let stderr = '';
-            const downloadStdout = job?.kind === 'download' ? createDownloadOutputCapture('stdout') : null;
-            const downloadStderr = job?.kind === 'download' ? createDownloadOutputCapture('stderr') : null;
-            let receivedSigterm = false;
-            let stderrSuffix = '';
-            const readOutput = () => ({
-                ...(downloadStdout?.read() ?? truncateOutput(Buffer.from(stdout, 'utf8'), 'stdout')),
-                ...(downloadStderr?.read() ?? truncateOutput(Buffer.from(stderr, 'utf8'), 'stderr'))
-            });
-            let timeoutHandle = null;
-            let stderrBuffer = '';
-            let stderrTimer = null;
-
-            const flushStderr = () => {
-                if (!stderrBuffer) return;
-                let chunkToSend = stderrBuffer;
-                const bufferBytes = Buffer.byteLength(stderrBuffer, 'utf8');
-                if (bufferBytes > 64 * 1024) { // 64KB cap
-                    const buffer = Buffer.from(stderrBuffer, 'utf8');
-                    const head = buffer.subarray(0, 32 * 1024).toString('utf8');
-                    const tail = buffer.subarray(buffer.length - 32 * 1024).toString('utf8');
-                    const marker = `\n...[progress truncated ${buffer.length - 64 * 1024} bytes]...\n`;
-                    chunkToSend = head + marker + tail;
-                }
-                responder.send({ command: progressCommand, downloadId: job?.id, chunk: chunkToSend });
-                stderrBuffer = '';
-                if (stderrTimer) { clearTimeout(stderrTimer); stderrTimer = null; }
-            };
-
-            if (effectiveTimeout > 0) {
-                timeoutHandle = setTimeout(() => {
-                    if (!child.killed) {
-                        logDebug(`[Tools] Timeout reached (${effectiveTimeout}ms): ${tool}`);
-                        child.kill('SIGTERM');
-                        void finish({ success: false, timeout: true, ...readOutput(), code: null, signal: 'SIGTERM', key: 'ETIMEDOUT' });
-                    }
-                }, effectiveTimeout);
-            }
-
-            child.stdout?.on('data', d => {
-                const chunk = d.toString();
-                if (downloadStdout) downloadStdout.append(chunk);
-                else stdout += chunk;
-            });
-            child.stderr?.on('data', d => {
-                const chunk = d.toString();
-                if (downloadStderr) {
-                    downloadStderr.append(chunk);
-                    if (!receivedSigterm) {
-                        const text = stderrSuffix + chunk;
-                        receivedSigterm = text.includes(SIGTERM_STDERR_MARKER);
-                        stderrSuffix = text.slice(1 - SIGTERM_STDERR_MARKER.length);
-                    }
-                } else {
-                    stderr += chunk;
-                }
-                if (onStderr) onStderr(d);
-                if (progressCommand) {
-                    stderrBuffer += chunk;
-                    if (!stderrTimer) stderrTimer = setTimeout(flushStderr, STDERR_PROGRESS_FLUSH_MS);
-                }
-            });
-
-            child.on('close', async (code, signal) => {
-                if (settled) return;
-
-                logDebug(`[Tools] Finished ${tool}${job ? ` (${job.kind})` : ''} with code ${code}${signal ? `, signal ${signal}` : ''}`);
-                
-                const result = { success: code === 0, code, signal, ...readOutput() };
-                
-                // Map exit state to unique keys
-                // FFmpeg might exit with a code (e.g. 251, 255) instead of a signal when interrupted
-                if (signal || child.killed || receivedSigterm || stderr.includes(SIGTERM_STDERR_MARKER)) {
-                    result.key = 'USER_CANCELLED';
-                } else if (!result.success && !result.key) {
-                    result.key = 'EIO';
-                }
-
-                if (job?.kind === 'preview' && outputPath && fs.existsSync(outputPath)) {
-                    try {
-                        const buffer = await fsp.readFile(outputPath);
-                        const mime = job.output?.format === 'png' ? 'image/png' : 'image/jpeg';
-                        result.data = {
-                            previewUrl: `data:${mime};base64,${buffer.toString('base64')}`,
-                            noVideoStream: stderr.includes('Output file does not contain any stream')
-                        };
-                        if (job.output?.temp !== false) fsp.unlink(outputPath).catch(() => {});
-                    } catch (e) {
-                        logDebug('[Tools] Preview conversion failed:', e.message);
-                    }
-                }
-                await finish(result);
-            });
-
-            child.on('error', async (err) => {
-                if (settled) return;
-                logDebug(`[Tools] Process error (${tool}):`, err.message);
-                await finish({ 
-                    success: false, 
-                    error: err.message, 
-                    key: err.code === 'ENOENT' ? 'ENOENT' : 'EIO', 
-                    ...readOutput()
-                });
-            });
         });
+
+        if (outputPath && !result.timeout && fs.existsSync(outputPath)) {
+            if ((await fsp.stat(outputPath)).size > MAX_PREVIEW_BYTES) {
+                return { ...result, success: false, error: 'Preview exceeds the native messaging size limit', key: 'EOVERFLOW' };
+            }
+            const buffer = await fsp.readFile(outputPath);
+            const mime = format === 'png' ? 'image/png' : 'image/jpeg';
+            result.data = { previewUrl: `data:${mime};base64,${buffer.toString('base64')}`, noVideoStream };
+            keepPreview = job.output.temp === false;
+        }
+        return result;
     } catch (err) {
-        return { 
-            success: false, 
-            error: err.message, 
-            key: err.key || 'internalError', 
-            substitutions: err.substitutions || [] 
+        return {
+            success: false,
+            error: err.message,
+            key: err.key || 'internalError',
+            substitutions: err.substitutions || []
         };
+    } finally {
+        if (stagedInputs) await stagedInputs.cleanup();
+        if (previewDir && !keepPreview) {
+            if (outputPath) await fsp.unlink(outputPath).catch(() => {});
+            await fsp.rmdir(previewDir).catch(() => {});
+        }
     }
 }
