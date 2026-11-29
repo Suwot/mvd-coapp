@@ -92,10 +92,16 @@ The `build-coapp.sh` script manages the lifecycle across 8 targets.
 
 Funnel designed for building from macOS on ARM with full cross-platform parity.
 
+### Native download lifecycle
+
+CoApp reserves the output path and download ID before asynchronous preparation. A direct transfer opens a new destination exclusively or stages an approved replacement beside the destination. Failed and canceled transfers remove only their own partial output. CoApp publishes a staged replacement after the complete HTTP body has been written. FFmpeg retains its existing output and partial-file behavior.
+
+Run `node --test tests/*.test.js` from `coapp/` for native messaging, direct-transfer, and output-retention checks. The native messaging test uses a local HTTP fixture and exercises the production host entry point.
+
 ---
 
 ## License
-Copyright (c) 2025 Rostislav Alyaev
+Copyright (c) 2026 Rostislav Alyaev
 
 Licensed under the GNU General Public License v3.0 (GPL-3.0-only).
 See LICENSE for details.

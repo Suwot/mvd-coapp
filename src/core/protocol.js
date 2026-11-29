@@ -49,8 +49,8 @@ export class Protocol {
             try {
                 const message = JSON.parse(payload.toString('utf8'));
                 if (this.onMessage) this.onMessage(message);
-            } catch (err) {
-                logDebug('[Protocol] Parse Error:', err.message);
+            } catch {
+                logDebug('[Protocol] Invalid JSON frame');
             }
         }
     }
@@ -61,21 +61,9 @@ export class Protocol {
         try {
             const payload = requestId ? { ...message, id: requestId } : message;
             
-            // Skip logging for verbose commands like download-progress
             if (payload.command !== 'download-progress') {
-                // Log outgoing message for diagnostics
-                // Truncate large chunks (like download progress) to avoid log bloat
-                const logPayload = { ...payload };
-                const truncate = (str, max = 500, keep = 400) => {
-                    if (typeof str !== 'string' || str.length <= max) return str;
-                    return `[truncated ${str.length - keep} bytes] ... ` + str.substring(str.length - keep);
-                };
-
-                if (logPayload.chunk) logPayload.chunk = truncate(logPayload.chunk);
-                if (logPayload.stderr) logPayload.stderr = truncate(logPayload.stderr);
-                if (logPayload.stdout) logPayload.stdout = truncate(logPayload.stdout);
-
-                logDebug('[Protocol] Sending:', logPayload);
+                const { command, id, operation, success, key, downloadId, httpStatus } = payload;
+                logDebug('[Protocol] Sending:', { command, id, operation, success, key, downloadId, httpStatus });
             }
 
             const body = Buffer.from(JSON.stringify(payload), 'utf8');

@@ -1,7 +1,5 @@
-import fs from 'fs';
 import os from 'os';
-import path from 'path';
-import { LOG_FILE, TEMP_DIR, APP_VERSION, IDLE_TIMEOUT, VALIDATION_SCHEMA } from '../utils/config';
+import { IDLE_TIMEOUT, VALIDATION_SCHEMA } from '../utils/config';
 import { logDebug, reportLogStatus, checkBinaries, getFreeDiskSpace, getConnectionInfo, CoAppError } from '../utils/utils';
 import { handleDownload } from '../handlers/downloader';
 import { handleFileSystem } from '../handlers/filesystem';
@@ -66,26 +64,26 @@ function validateRequest(request) {
     }
 }
 
-export async function routeRequest(request, protocol) {
-    const handler = HANDLERS[request.command];
+async function routeRequest(request, protocol) {
+    if (!request || typeof request.command !== 'string') return;
+    const handler = Object.prototype.hasOwnProperty.call(HANDLERS, request.command) && HANDLERS[request.command];
     if (!handler) {
         logDebug(`[Router] Unknown command received: ${request.command}`);
         protocol.send({ error: `Unknown command: ${request.command}`, key: 'ENOSYS' }, request.id);
         return;
     }
 
+    activeHandlers++;
+    if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+    }
+
     try {
         validateRequest(request);
 
-        activeHandlers++;
-        if (idleTimer) {
-            clearTimeout(idleTimer);
-            idleTimer = null;
-        }
-
-        // Enhanced logging for debugging
-        const { id, command, ...params } = request;
-        logDebug(`[Router] Routing: ${command} (id: ${id || 'fire-and-forget'})`, params);
+        const { id, command } = request;
+        logDebug(`[Router] Routing: ${command} (id: ${id || 'fire-and-forget'})`);
         
         // Report log size every 10 commands to keep UI fresh without overhead
         if (++commandCounter % 10 === 0) {
@@ -96,7 +94,7 @@ export async function routeRequest(request, protocol) {
         if (result) protocol.send(result, request.id);
     } catch (err) {
         const key = err.key || err.code || 'internalError';
-        logDebug(`[Router] Error executing ${request.command}:`, err.message);
+        logDebug(`[Router] Error executing ${request.command}:`, key);
         protocol.send({ 
             success: false, 
             error: err.message, 
@@ -104,7 +102,7 @@ export async function routeRequest(request, protocol) {
             substitutions: err.substitutions || []
         }, request.id);
     } finally {
-        activeHandlers = Math.max(0, activeHandlers - 1);
+        activeHandlers--;
         if (activeHandlers === 0) {
             startIdleTimer();
             checkGracefulExit();

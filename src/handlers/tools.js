@@ -11,12 +11,6 @@ const STDERR_PROGRESS_FLUSH_MS = 500;
 const SIGTERM_STDERR_MARKER = 'received signal 15';
 const LOOPBACK_HOST = '127.0.0.1';
 
-const quoteForShell = (arg) => {
-    const s = String(arg);
-    if (process.platform === 'win32') return `"${s.replace(/"/g, '""')}"`;
-    return `'${s.replace(/'/g, "'\\''")}'`;
-};
-
 const truncateOutput = (buffer, prefix, totalBytes = buffer.length) => {
     const truncated = totalBytes > 2 * MAX_HEAD_TAIL;
     const head = buffer.subarray(0, MAX_HEAD_TAIL).toString('utf8');
@@ -176,7 +170,7 @@ async function stageInlineManifestInputs(args, inlineInputs = []) {
                 for (const argIndex of entry.argIndexes) {
                     stagedArgs[argIndex] = servedUrl;
                 }
-                logDebug(`[Tools] Serving inline ${entry.format} manifest via ${servedUrl}`);
+                logDebug(`[Tools] Serving inline ${entry.format} manifest`);
             }
         }
     } catch (error) {
@@ -221,7 +215,7 @@ export async function handleRunTool(params, responder, hooks = {}) {
         const fallbackTimeout = job?.kind === 'preview' ? PREVIEW_TOOL_TIMEOUT : DEFAULT_TOOL_TIMEOUT;
         const effectiveTimeout = typeof timeoutMs === 'number' ? timeoutMs : (job?.kind === 'download' ? 0 : fallbackTimeout);
 
-        logDebug(`[Tools] Executing: ${[toolPath, ...finalArgs].map(quoteForShell).join(' ')}`);
+        logDebug(`[Tools] Executing ${tool}${job ? ` (${job.kind})` : ''}`);
 
         return new Promise((resolve) => {
             let stagedInputsCleaned = false;

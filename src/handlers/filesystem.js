@@ -43,7 +43,7 @@ const FS_HANDLERS = {
 
 export async function handleFileSystem(request, responder) {
     const { operation, params = {} } = request;
-    const handler = FS_HANDLERS[operation];
+    const handler = typeof operation === 'string' && Object.prototype.hasOwnProperty.call(FS_HANDLERS, operation) && FS_HANDLERS[operation];
     if (!handler) throw new CoAppError(`Unknown filesystem operation: ${operation}`, 'ENOSYS');
 		
     return handler(params, responder);

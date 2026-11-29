@@ -152,10 +152,9 @@ bundle_sources_for_target() {
 		--minify
 	)
 
-	# dbus-next and x11 are only needed for Linux. For other platforms, we mark them as external
-	# so they're not bundled into the single-file executable.
+	# Only Linux uses D-Bus dialogs.
 	if [[ "$pkg_target" != *linux* ]]; then
-		esbuild_args+=(--external:dbus-next --external:x11)
+		esbuild_args+=(--external:dbus-next)
 	fi
 
 	if ! npx esbuild "${esbuild_args[@]}"; then

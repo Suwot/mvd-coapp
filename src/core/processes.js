@@ -63,7 +63,6 @@ export function clearProcessing(reason = 'cache clear') {
         if (!child.killed) {
             child.kill(IS_WINDOWS ? 'SIGKILL' : 'SIGTERM');
         }
-        allProcesses.delete(child);
     });
     processingTasks.clear();
     return count;
