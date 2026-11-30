@@ -1,9 +1,8 @@
-#include <iostream>
-#include <string>
-#include <cstdint>
-#include <cstdio>
+#include <inttypes.h>
+#include <stdio.h>
 
 #ifdef _WIN32
+#include <string>
 #include <windows.h>
 #else
 #include <sys/statvfs.h>
@@ -22,32 +21,35 @@ int wmain(int argc, wchar_t* argv[]) {
 int main(int argc, char* argv[]) {
 #endif
     if (argc < 2) {
-        std::cerr << "Usage: mvd-diskspace <path>" << std::endl;
+        fputs("Usage: mvd-diskspace <path>\n", stderr);
         return ERR_ARGS;
     }
-    std::uint64_t freeBytes = 0;
+    uint64_t freeBytes = 0;
 
 #ifdef _WIN32
     std::wstring directory = argv[1];
     if (directory.rfind(L"\\\\", 0) == 0 && directory.back() != L'\\') directory += L'\\';
     ULARGE_INTEGER available;
     if (GetDiskFreeSpaceExW(directory.c_str(), &available, nullptr, nullptr)) {
-        freeBytes = static_cast<std::uint64_t>(available.QuadPart);
+        freeBytes = available.QuadPart;
     } else {
-        std::cerr << "Error getting disk space: " << GetLastError() << std::endl;
+        fprintf(stderr, "Error getting disk space: %lu\n", GetLastError());
         return ERR_OS_CALL;
     }
 #else
     struct statvfs stat;
     if (statvfs(argv[1], &stat) == 0) {
         // Safe 64-bit multiplication to avoid potential 32-bit overflow
-        freeBytes = static_cast<std::uint64_t>(stat.f_bavail) * static_cast<std::uint64_t>(stat.f_frsize);
+        freeBytes = static_cast<uint64_t>(stat.f_bavail) * static_cast<uint64_t>(stat.f_frsize);
     } else {
         perror("Error getting disk space");
         return ERR_OS_CALL;
     }
 #endif
 
-    std::cout << "FREE_BYTES=" << freeBytes << std::endl;
+    if (printf("FREE_BYTES=%" PRIu64 "\n", freeBytes) < 0 || fflush(stdout) == EOF) {
+        perror("Error writing disk space");
+        return ERR_OS_CALL;
+    }
     return SUCCESS;
 }

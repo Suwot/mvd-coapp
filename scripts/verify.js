@@ -197,6 +197,9 @@ async function distribution(target, dir, staged) {
             // extract the payload, leaving plugins and wizard assets in the archive.
             const entries = [...run(zip, ['l', '-slt', file]).matchAll(/^Path = (.*)$/gm)].slice(1).map(match => match[1].trim());
             const payload = entries.filter(name => !name.startsWith('$PLUGINSDIR/') && !name.startsWith('$PLUGINSDIR\\'));
+            // Some 7-Zip versions also expose the WriteUninstaller entry.
+            const uninstaller = payload.indexOf('uninstall.exe');
+            if (uninstaller !== -1) payload.splice(uninstaller, 1);
             requireCheck(payload.sort().join('\n') === names.map(name => name + ext).sort().join('\n'), 'Unexpected NSIS payload');
             run(zip, ['x', '-y', '-o' + temp, file, ...names.map(name => name + ext)]);
         } else {
@@ -244,7 +247,7 @@ async function smokeHost(target, bin) {
     await smoke(path.join(bin, 'mvdcoapp' + ext), path.join(bin, 'ffmpeg' + ext), {
         version, nodeVersion: target.nodeVersion, arch: target.arch, platform: nativeOs, ffmpegVersion: expectedFFmpeg()
     });
-    console.log(target.name + ': packaged handshake and FFmpeg smoke passed on ' + process.platform + ' ' + os.release() +
+    console.log(target.name + ': packaged handshake, disk-space helper and FFmpeg smoke passed on ' + process.platform + ' ' + os.release() +
         ' (' + process.arch + '; runner CPU/guest mode is not inferred)');
 }
 

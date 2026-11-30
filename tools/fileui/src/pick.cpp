@@ -173,52 +173,32 @@ static int reveal_file(const wchar_t* filepath) {
     return 0;
 }
 
-// Open folder using ShellExecuteW with "open" verb (handles long paths > 260 chars)
-// ShellExecuteW("open", folderpath) actually opens the folder directly and handles long paths
-static int open_folder(const wchar_t* folderpath) {
-    if (!folderpath || !*folderpath) {
-        fwprintf(stderr, L"open-folder: invalid-path\n");
+static int open_path(const wchar_t* path) {
+    if (!path || !*path) {
+        fwprintf(stderr, L"open: invalid-path\n");
         return 1;
     }
-    
-    // Use ShellExecuteW to actually open the folder
-    // ShellExecuteW("open", folder) handles long paths correctly (no command-line parsing involved)
-    // This is equivalent to double-clicking the folder in Explorer
-    SHELLEXECUTEINFOW shExecInfo = {};
-    shExecInfo.cbSize = sizeof(SHELLEXECUTEINFOW);
-    shExecInfo.fMask = 0;
-    shExecInfo.lpVerb = L"open";
-    shExecInfo.lpFile = folderpath;
-    shExecInfo.nShow = SW_SHOW;
-    
-    if (!ShellExecuteExW(&shExecInfo)) {
-        fwprintf(stderr, L"open-folder: execute-failed\n");
-        return 1;
-    }
-    
-    return 0;
-}
 
-// Open file with default application using ShellExecuteEx (long-path safe)
-static int open_file(const wchar_t* filepath) {
-    if (!filepath || !*filepath) {
-        fwprintf(stderr, L"open-file: invalid-path\n");
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    if (FAILED(hr)) {
+        fwprintf(stderr, L"open: COM initialization failed (0x%08lX)\n", static_cast<unsigned long>(hr));
         return 1;
     }
-    
+
     SHELLEXECUTEINFOW shExecInfo = {};
     shExecInfo.cbSize = sizeof(SHELLEXECUTEINFOW);
-    shExecInfo.fMask = 0;
+    // This process exits immediately, so the Shell must finish activation before returning.
+    shExecInfo.fMask = SEE_MASK_NOASYNC;
     shExecInfo.lpVerb = L"open";
-    shExecInfo.lpFile = filepath;
+    shExecInfo.lpFile = path;
     shExecInfo.nShow = SW_SHOW;
-    
-    if (!ShellExecuteExW(&shExecInfo)) {
-        fwprintf(stderr, L"open-file: execute-failed\n");
-        return 1; // Failed to open
+
+    BOOL opened = ShellExecuteExW(&shExecInfo);
+    if (!opened) {
+        fwprintf(stderr, L"open: ShellExecuteExW failed (%lu)\n", GetLastError());
     }
-    
-    return 0;
+    CoUninitialize();
+    return opened ? 0 : 1;
 }
 
 int main() {
@@ -243,14 +223,8 @@ int main() {
         return result;
     }
     
-    if (mode == MODE_OPEN_FOLDER) {
-        int result = open_folder(initial);
-        LocalFree(argv);
-        return result;
-    }
-
-    if (mode == MODE_OPEN_FILE) {
-        int result = open_file(initial);
+    if (mode == MODE_OPEN_FOLDER || mode == MODE_OPEN_FILE) {
+        int result = open_path(initial);
         LocalFree(argv);
         return result;
     }

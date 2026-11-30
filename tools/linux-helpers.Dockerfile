@@ -6,7 +6,8 @@ RUN yum install -y yum-utils oracle-softwarecollection-release-el7 && \
 ENTRYPOINT ["/opt/rh/devtoolset-10/root/usr/bin/g++"]
 
 FROM debian:10 AS arm64
-RUN printf 'deb http://archive.debian.org/debian buster main\n' > /etc/apt/sources.list && \
+RUN printf '%s\n' 'deb http://archive.debian.org/debian buster main' \
+    'deb http://archive.debian.org/debian-security buster/updates main' > /etc/apt/sources.list && \
     apt-get -o Acquire::Check-Valid-Until=false update && \
     apt-get install -y --no-install-recommends g++ libc6-dev && rm -rf /var/lib/apt/lists/*
 ENTRYPOINT ["g++"]

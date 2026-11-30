@@ -351,6 +351,7 @@ async function startDownload(params, responder) {
         const fileExists = Boolean(after && !untouched);
         const totalBytes = fileExists ? Number(after.size) : 0;
         const canceled = entry.stopWaitMs !== undefined;
+        const key = canceled && spawnResult.key === 'EIO' ? 'USER_CANCELLED' : spawnResult.key;
         const stderr = toolStderr.split(/\r?\n|\r(?!\n)/).filter(Boolean).slice(-20).join('\n');
 
         const finalResult = {
@@ -365,7 +366,7 @@ async function startDownload(params, responder) {
             ...(canceled ? { canceled: true } : {}),
             timeout: !!spawnResult.timeout,
             ...(refused ? { key: 'EEXIST', error: 'FFmpeg refused to overwrite the destination' }
-                : { ...(spawnResult.key ? { key: spawnResult.key } : {}), ...(spawnResult.error ? { error: spawnResult.error } : {}) }),
+                : { ...(key ? { key } : {}), ...(spawnResult.error ? { error: spawnResult.error } : {}) }),
             ...(spawnResult.stdout ? { stdout: spawnResult.stdout } : {}),
             ...(stderr ? { stderr } : {}),
             ...(Array.isArray(spawnResult.substitutions) && spawnResult.substitutions.length ? { substitutions: spawnResult.substitutions } : {})

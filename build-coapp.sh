@@ -87,7 +87,7 @@ build_helper() {
 	elif [[ "$system" == mac ]]; then
 		flags+=(-arch "$tool_arch" "-mmacosx-version-min=$helper_baseline" -isysroot "$mac_sdk")
 		if [[ "$helper" == mvd-diskspace ]]; then
-			flags+=(-stdlib=libc++)
+			flags+=(-nostdinc++ -nostdlib++)
 		else
 			flags=(-O2 -framework AppKit "${flags[@]:3}")
 		fi
@@ -161,12 +161,16 @@ build_binary() {
 		if [[ "$arch" == arm64 ]]; then pkg_opts+=(--public); fi
 		;;
 	linux)
+		# CoApp uses the inherited D-Bus address. dbus-next's unused X11 discovery
+		# code references a package outside its dependency list.
+		opts+=(--external:x11)
 		check_tool docker
 		docker_platform=linux/amd64
 		[[ "$arch" != arm64 ]] || docker_platform=linux/arm64
 		linux_image=$(docker build --quiet --platform "$docker_platform" --target "$arch" \
 			-f "$TOOLS_DIR/linux-helpers.Dockerfile" "$TOOLS_DIR")
-		toolchain="$linux_image"
+		# BuildKit's timestamped provenance can change the image ID without changing the compiler.
+		toolchain=$(docker image inspect --format '{{json .RootFS.Layers}} {{json .Config}}' "$linux_image")
 		;;
 	esac
 

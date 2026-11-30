@@ -61,7 +61,7 @@ function nativeHost(binary, args = [], env = process.env, identity) {
 }
 
 async function smoke(binary, ffmpeg, expected) {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mvdcoapp-smoke-'));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mvdcoapp-smoke-✓-'));
     const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir, XDG_CACHE_HOME: dir };
     delete env.APP_VERSION;
     delete env.PKG_EXECPATH;
@@ -76,6 +76,9 @@ async function smoke(binary, ffmpeg, expected) {
         const connection = await Promise.race([host.ready, deadline]);
         assert.equal(connection.success, true);
         for (const [key, value] of Object.entries(expected)) assert.equal(connection[key], value, key);
+        const disk = await Promise.race([host.request({ command: 'get-disk-space', path: dir }), deadline]);
+        assert.equal(disk.success, true);
+        assert.ok(Number.isFinite(disk.freeDiskSpace) && disk.freeDiskSpace >= 0, JSON.stringify(disk));
         const completion = await Promise.race([host.request({
             command: 'download-v2', downloadId: 'smoke', saveDir: dir, filename: 'sample.wav',
             argsBeforeOutput: ['-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '0.1']

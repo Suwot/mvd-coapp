@@ -185,7 +185,9 @@ All native builds also require the `file` utility.
 | `READELF` | Override the ELF inspection executable, e.g. `greadelf` on macOS. |
 | `SEVEN_ZIP` | Override the NSIS extraction executable. |
 
-Linux helper compilation uses the repository's Docker recipes based on Oracle Linux 7/devtoolset-10 and Debian 10.
+Linux helper compilation uses the repository's Docker recipes based on Oracle Linux 7/devtoolset-10 and the Debian 10 main and security archives. The Linux helper cache uses the compiler image's filesystem layers and configuration, so changes to BuildKit provenance timestamps alone do not invalidate it.
+
+Linux packages use the inherited D-Bus session address. The packager may warn about the unbundled `x11` module referenced by dbus-next's unused discovery path.
 
 Shared Intel macOS and Windows x64 helpers are compiled against the oldest compatibility baseline required by their consumers.
 
@@ -234,7 +236,7 @@ Native executables are written to `build/<target>/`, and distribution packages t
 
 The shared verifier checks executable formats, processor architectures, embedded runtime versions, FFmpeg identity, deployment targets, library dependencies, package contents and binary integrity.
 
-A native messaging handshake and real FFmpeg smoke test are performed when the packaged host can execute in the current environment.
+A native messaging handshake, disk-space query through the packaged helper, and real FFmpeg output are checked when the packaged host can execute in the current environment. The disk-space and FFmpeg checks use a Unicode destination.
 
 Static inspection and runtime execution are reported separately. Static checks do not establish runtime compatibility with every supported operating system.
 

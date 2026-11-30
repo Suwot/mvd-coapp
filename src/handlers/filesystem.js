@@ -278,15 +278,15 @@ async function getChooseSaveLocationCommand(defaultName, title, defaultPath) {
 async function executeSimple(cmd, args, capture = false) {
     return new Promise((resolve, reject) => {
         logDebug(`[FS] Executing: ${cmd} ${args.join(' ')}`);
-        const child = spawn(cmd, args);
+        const child = spawn(cmd, args, { stdio: ['pipe', capture ? 'pipe' : 'ignore', 'pipe'] });
         register(child);
 
         let out = '';
         let err = '';
         if (capture) {
             child.stdout?.setEncoding('utf8').on('data', d => out += d);
-            child.stderr?.setEncoding('utf8').on('data', d => err += d);
         }
+        child.stderr.setEncoding('utf8').on('data', d => err += d);
 
         child.on('close', (code) => {
             if (code === 0) resolve(out);

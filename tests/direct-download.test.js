@@ -286,8 +286,9 @@ if (mode === 'output') {
     console.log(process.pid);
     fs.writeFileSync(process.argv[4], String(process.pid));
     const stayAlive = setInterval(() => {}, 1000);
-} else if (mode === 'ignore-term') {
-    process.on('SIGTERM', () => {});
+} else if (['ignore-term', 'wait', 'exit-on-term'].includes(mode)) {
+    if (mode === 'ignore-term') process.on('SIGTERM', () => {});
+    if (mode === 'exit-on-term') process.on('SIGTERM', () => process.exit(0));
     fs.writeFileSync(argument, String(process.pid));
     setInterval(() => {}, 1000);
 }
@@ -341,6 +342,53 @@ if (mode === 'output') {
         assert.equal(stubborn.signal, 'SIGKILL');
         const pid = Number(await fs.readFile(stubbornPid, 'utf8'));
         assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+
+        const shutdownHost = nativeHost(hostBinary, packaged ? [] : [entry], env);
+        t.after(async () => {
+            if (shutdownHost.child.exitCode === null && shutdownHost.child.signalCode === null) shutdownHost.child.kill();
+            await shutdownHost.exited;
+        });
+        await shutdownHost.ready;
+        const cases = {
+            external: { success: false, signal: 'SIGKILL', key: 'EIO' },
+            clear: { success: false, signal: 'SIGTERM', key: 'USER_CANCELLED' },
+            'clear-exit-zero': { success: false, code: 0, key: 'USER_CANCELLED' },
+            'download-stop': { success: true, code: 0, canceled: true, key: undefined },
+            'download-stop-signal': { success: false, signal: 'SIGTERM', canceled: true, key: 'USER_CANCELLED' },
+            shutdown: { success: false, signal: 'SIGTERM', key: 'EIO' }
+        };
+        for (const [scenario, expectedResult] of Object.entries(cases)) await t.test(scenario, async () => {
+            const pidFile = path.join(dir, scenario + '.pid');
+            const args = [scenario === 'clear-exit-zero' || scenario === 'download-stop' ? 'exit-on-term' : 'wait', pidFile];
+            const downloadStop = scenario.startsWith('download-stop');
+            const stopped = scenario === 'shutdown'
+                ? shutdownHost.request({ command: 'runTool', tool: 'ffmpeg', args })
+                : downloadStop
+                    ? send({ command: 'download-v2', downloadId: scenario, filename: 'stop.wav', saveDir: dir, argsBeforeOutput: args })
+                    : tool(args);
+            let toolPid;
+            const deadline = Date.now() + 3000;
+            while (!toolPid && Date.now() < deadline) {
+                toolPid = Number(await fs.readFile(pidFile, 'utf8').catch(error => {
+                    if (error.code !== 'ENOENT') throw error;
+                    return '';
+                }));
+                if (!toolPid) await delay(10);
+            }
+            assert.ok(toolPid > 0, 'tool started');
+            if (scenario === 'external') {
+                process.kill(toolPid, 'SIGKILL');
+            } else if (scenario === 'shutdown') {
+                shutdownHost.child.kill('SIGTERM');
+            } else if (downloadStop) {
+                assert.equal((await send({ command: 'cancel-download-v2', downloadId: scenario, gracefulStopWaitMs: 0 })).success, true);
+            } else {
+                assert.equal((await send({ command: 'kill-processing' })).killedCount, 1);
+            }
+            const result = await stopped;
+            for (const [field, expected] of Object.entries(expectedResult)) assert.equal(result[field], expected, field);
+        });
+        assert.deepEqual(await shutdownHost.exited, [0, null]);
     }
 
     await fs.appendFile(logPath, 'old diagnostic entry\n'.repeat(550000) + 'recent diagnostic entry\n');

@@ -24,6 +24,7 @@
 - Prefer minimal, centralized changes over duplicated logic, speculative abstractions, compatibility shims, and unnecessary fallbacks.
 - Preserve existing native-message contracts and backward compatibility between independently released extension and CoApp versions. Verify consuming code before changing message fields, response semantics, or lifecycle guarantees.
 - Keep filesystem ownership, process termination, cancellation, resource cleanup, and completion reporting consistent across execution paths.
+- CoApp prevents destination conflicts between its own active jobs and respects explicit overwrite authorization. It does not guarantee filesystem ownership against external processes or user actions. Ordinary external filesystem races are accepted.
 - Distinguish requested cancellation, successful completion, execution failure, timeout, and external termination. Do not infer user intent from ambiguous runtime signals.
 - Keep detailed persistent local diagnostics, including complete native requests, effective FFmpeg executable and arguments, URLs, headers, manifest staging, filesystem operations, errors, and native results. Bound repetitive progress and embedded binary previews, and keep log rotation enabled.
 - Keep local logs private to the user account. Local logs retain diagnostic values and are separate from externally transmitted diagnostics. External reports must use their own payload policy and must not automatically upload the local log.

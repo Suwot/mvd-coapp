@@ -2,20 +2,20 @@ import { logDebug } from '../utils/utils';
 import { IS_WINDOWS } from '../utils/config';
 
 const allProcesses = new Set();
-const processingTasks = new Set();
+const processingTasks = new Map();
 let isShuttingDown = false;
 let onProcessCountChange = null;
 const terminating = new Set();
 
 export function terminate(child) {
-    if (!child.pid || child.exitCode !== null || child.signalCode !== null || terminating.has(child)) return;
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null || terminating.has(child)) return false;
     terminating.add(child);
     const force = setTimeout(() => child.kill('SIGKILL'), 2000);
     child.once('exit', () => {
         clearTimeout(force);
         terminating.delete(child);
     });
-    child.kill(IS_WINDOWS ? 'SIGKILL' : 'SIGTERM');
+    return child.kill(IS_WINDOWS ? 'SIGKILL' : 'SIGTERM');
 }
 
 export function setProcessCountCallback(cb) {
@@ -26,17 +26,13 @@ export function getActiveProcessCount() {
     return allProcesses.size;
 }
 
-export function register(child, options = {}) {
+export function register(child, onProcessingCancel) {
     if (!child || !child.pid) return;
-    
-    const { type } = options;
     
     allProcesses.add(child);
     if (onProcessCountChange) onProcessCountChange(allProcesses.size);
 
-    if (type === 'processing') {
-        processingTasks.add(child);
-    }
+    if (onProcessingCancel) processingTasks.set(child, onProcessingCancel);
     
     const cleanup = () => {
         if (!allProcesses.has(child)) return;
@@ -65,7 +61,9 @@ export function clearProcessing(reason = 'cache clear') {
     if (count === 0) return 0;
 
     logDebug(`[Processes] Clearing ${count} processing tasks. Reason: ${reason}`);
-    processingTasks.forEach(terminate);
+    for (const [child, onCancel] of processingTasks) {
+        if (terminate(child)) onCancel();
+    }
     processingTasks.clear();
     return count;
 }

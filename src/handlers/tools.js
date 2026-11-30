@@ -8,7 +8,6 @@ import { register, terminate } from '../core/processes';
 
 const MAX_HEAD_TAIL = 128 * 1024; // 128KB
 const STDERR_PROGRESS_FLUSH_MS = 500;
-const SIGTERM_STDERR_MARKER = 'received signal 15';
 const NO_VIDEO_MARKER = 'Output file does not contain any stream';
 const MAX_PREVIEW_BYTES = Math.floor((MAX_NATIVE_RESPONSE_BYTES - 4096) / 4) * 3;
 const LOOPBACK_HOST = '127.0.0.1';
@@ -216,7 +215,6 @@ export async function handleRunTool(params, responder, hooks = {}) {
         let progress;
         let progressTimer;
         let stderrSuffix = '';
-        let receivedSigterm = false;
         let noVideoStream = false;
         const flushProgress = () => {
             clearTimeout(progressTimer);
@@ -229,6 +227,7 @@ export async function handleRunTool(params, responder, hooks = {}) {
         const child = spawn(toolPath, stagedInputs.args, { env: getFullEnv() });
         const result = await new Promise(resolve => {
             let timedOut = false;
+            let processingCanceled = false;
             let spawnError;
             child.on('error', err => {
                 if (!child.pid) spawnError = err;
@@ -238,7 +237,6 @@ export async function handleRunTool(params, responder, hooks = {}) {
             child.stderr.on('data', bytes => {
                 stderr.append(bytes);
                 const text = stderrSuffix + bytes.toString('utf8');
-                receivedSigterm ||= text.includes(SIGTERM_STDERR_MARKER);
                 noVideoStream ||= text.includes(NO_VIDEO_MARKER);
                 stderrSuffix = text.slice(1 - NO_VIDEO_MARKER.length);
                 if (onStderr) onStderr(bytes);
@@ -266,11 +264,12 @@ export async function handleRunTool(params, responder, hooks = {}) {
                 } else if (spawnError) {
                     resolve({ success: false, error: spawnError.message, key: spawnError.code === 'ENOENT' ? 'ENOENT' : 'EIO', ...output });
                 } else {
-                    const key = signal || child.killed || receivedSigterm ? 'USER_CANCELLED' : code !== 0 ? 'EIO' : null;
-                    resolve({ success: code === 0, code, signal, ...output, ...(key ? { key } : {}) });
+                    const success = code === 0 && !processingCanceled;
+                    const key = processingCanceled ? 'USER_CANCELLED' : success ? null : 'EIO';
+                    resolve({ success, code, signal, ...output, ...(key ? { key } : {}) });
                 }
             });
-            register(child, job?.kind !== 'download' ? { type: 'processing' } : {});
+            register(child, job?.kind !== 'download' ? () => { processingCanceled = true; } : undefined);
             if (onSpawn) onSpawn(child);
         });
 
