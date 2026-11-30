@@ -88,8 +88,9 @@ Before finishing a substantial task, consider whether any valuable work performe
 - Count related fixes, implementation changes, tests, and documentation updates as one change when they serve the same underlying purpose.
 - Do not bump the extension's `manifest.json` version for CoApp-only changes. Each repository owns its version and release lifecycle.
 - Never create git commits automatically.
-- When changes were made, provide a copy-ready commit message in a code block for manual use: an appropriate Conventional Commits-style subject (`feat:`, `fix:`, `refactor:`, `perf:`, `build:`, `chore:`, `docs:`, etc.) followed by a bullet list of meaningful changes.
-- When bumping the patch version, the commit message bullet count must match the increment.
+- When changes were made, provide a copy-ready commit message in a code block for manual use. Use one or more Conventional Commits-style sections (`feat:`, `fix:`, `refactor:`, `perf:`, `build:`, `test:`, `style:`, `chore:`, `docs:`, etc.), each consisting of a descriptive subject followed by a bullet list of related meaningful changes.
+- Use multiple sections within a single commit message when changes have distinct purposes or belong to different categories. Do not force unrelated changes under a single subject or category. Consolidate related changes under the same section and avoid redundant categorization.
+- When bumping the patch version, the total bullet count across all sections must match the increment. Section subjects do not count as independent changes.
 - Commit messages are the authoritative source for downstream release notes. Preserve what changed, why, resulting behavior, and relevant technical decisions, conditions, and limitations.
 - Cover all meaningful changes actually made, including internal improvements and changes beyond the original request. Group related changes within a bullet without losing their distinct substance; use separate bullets for independent changes. Do not pre-filter for public changelog eligibility.
 - When integrating updated FFmpeg binaries or other artifacts from another repository, describe the actual behavioral improvements, fixes, and compatibility implications they bring to CoApp and MAX Video Downloader, not merely which artifacts were updated.

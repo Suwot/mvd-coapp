@@ -175,6 +175,14 @@ The full cross-platform build environment is based on macOS with the required cr
 
 All native builds also require the `file` utility.
 
+Use `npm ci` for the locked JavaScript build tools. Platform toolchains and installer utilities are external prerequisites. The build checks the selected targets and reports missing executables together before compilation. The Homebrew command in that report covers the missing tools that have a known formula.
+
+Windows distribution and verification require a 7-Zip executable that can extract NSIS installers. On macOS, install `7zz` with `brew install sevenzip`. Use `SEVEN_ZIP` to point to a compatible executable with a different name or location.
+
+For Linux targets on macOS, install binutils with `brew install binutils`. The build can locate Homebrew's keg-only `readelf` without adding the binutils directory to `PATH`.
+
+On macOS 27, `create-dmg` can emit deprecation warnings from its `hdiutil` calls. The build shows these warnings and still verifies the resulting disk image.
+
 <details>
 <summary>Toolchain configuration</summary>
 
@@ -231,6 +239,8 @@ For example, to build a Windows x64 installer:
 ```
 
 Native executables are written to `build/<target>/`, and distribution packages to `dist/`.
+
+Build and distribution output shows the stage and target alongside live tool output. CoApp uses cyan for stages, green for success, yellow for warnings and skipped checks, and red for errors in interactive terminals. Set `NO_COLOR=1` to disable CoApp's colors.
 
 ### Build verification
 

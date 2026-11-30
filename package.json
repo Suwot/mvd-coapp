@@ -1,6 +1,6 @@
 {
   "name": "mvdcoapp",
-  "version": "1.14.15",
+  "version": "1.14.17",
   "description": "MAX Video Downloader CoApp",
   "main": "src/index.js",
   "type": "commonjs",

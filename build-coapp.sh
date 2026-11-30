@@ -12,9 +12,41 @@ TOOLS_DIR="$ROOT_DIR/tools"
 LLVM_MINGW_ROOT=${LLVM_MINGW_ROOT:-/opt/llvm-mingw}
 
 log_info() { printf '%s\n' "$*"; }
-fail() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+status_line() {
+	local color=$1
+	shift
+	if [[ -t 1 && -z "${NO_COLOR:-}" && "${TERM:-}" != dumb ]]; then
+		printf '\033[%sm%s\033[0m\n' "$color" "$*"
+	else
+		log_info "$*"
+	fi
+}
+stage() { status_line 36 "  [$target] $*"; }
+fail() { status_line 31 "ERROR: $*" >&2; exit 1; }
 check_tool() { command -v "$1" >/dev/null || fail "Required tool not found: $1"; }
 inspect() { node "$ROOT_DIR/scripts/verify.js" "$@"; }
+
+check_prerequisite() {
+	local tool=$1 formula=${2:-}
+	if [[ "$tool" == */* ]]; then
+		[[ ! -d "$tool" && -x "$tool" ]] && return 0
+	elif type -P "$tool" >/dev/null; then
+		return 0
+	fi
+	missing_tools+=("$tool")
+	if [[ -n "$formula" ]]; then brew_formulas+=("$formula"); fi
+}
+
+resolve_readelf() {
+	if [[ -n "${READELF:-}" ]]; then return; fi
+	if type -P readelf >/dev/null; then READELF=readelf
+	elif type -P greadelf >/dev/null; then READELF=greadelf
+	elif [[ "$host_os" == Darwin ]] && type -P brew >/dev/null; then
+		local prefix
+		prefix=$(brew --prefix binutils 2>/dev/null) || return 0
+		if [[ -x "$prefix/bin/readelf" ]]; then READELF="$prefix/bin/readelf"; fi
+	fi
+}
 
 detect_target() {
 	case "$(uname -s)" in
@@ -105,9 +137,9 @@ build_helper() {
 	' "$source" "$resource_template" "$platform" "$helper_baseline" "$toolchain" "${flags[@]}")
 	if [[ -f "$cache" && -f "$cache.key" && "$(cat "$cache.key")" == "$key $(inspect hash "$cache")" ]]; then
 		inspect binary "$target" helper "$cache"
-		log_info "Using cached $platform/$helper$ext"
+		stage "Reuse helper $helper$ext"
 	else
-		log_info "Building $platform/$helper$ext"
+		stage "Compile helper $helper$ext"
 		if [[ "$system" == win ]]; then
 			resource="$work/$helper.res.o"
 			write_windows_resource "$helper" "$description" "$resource"
@@ -136,15 +168,13 @@ build_binary() {
 	local bundled_dir="$work/bundled-$target"
 	local cxx windres toolchain tool_arch mac_sdk linux_image docker_platform
 	local -a opts=(--bundle --platform=node --minify) pkg_opts=(--target "$pkg_target")
+	stage "Verify supplied FFmpeg"
 	inspect binary "$target" ffmpeg "$ffmpeg"
-	[[ -x "$ROOT_DIR/node_modules/.bin/esbuild" && -x "$ROOT_DIR/node_modules/.bin/pkg" ]] ||
-		fail "Run npm ci to install the locked build tools."
 
 	tool_arch=x86_64
 	[[ "$arch" == x64 ]] || tool_arch=aarch64
 	case "$system" in
 	mac)
-		check_tool xcrun
 		tool_arch=$arch
 		[[ "$arch" != x64 ]] || tool_arch=x86_64
 		mac_sdk=$(xcrun --sdk macosx --show-sdk-path)
@@ -154,8 +184,6 @@ build_binary() {
 	win)
 		cxx="$LLVM_MINGW_ROOT/bin/$tool_arch-w64-mingw32-g++"
 		windres="$LLVM_MINGW_ROOT/bin/$tool_arch-w64-mingw32-windres"
-		check_tool "$cxx"
-		check_tool "$windres"
 		toolchain="$("$cxx" --version) $("$windres" --version) $LLVM_MINGW_ROOT $VERSION"
 		opts+=(--external:dbus-next)
 		if [[ "$arch" == arm64 ]]; then pkg_opts+=(--public); fi
@@ -164,9 +192,9 @@ build_binary() {
 		# CoApp uses the inherited D-Bus address. dbus-next's unused X11 discovery
 		# code references a package outside its dependency list.
 		opts+=(--external:x11)
-		check_tool docker
 		docker_platform=linux/amd64
 		[[ "$arch" != arm64 ]] || docker_platform=linux/arm64
+		stage "Prepare Linux compiler image"
 		linux_image=$(docker build --quiet --platform "$docker_platform" --target "$arch" \
 			-f "$TOOLS_DIR/linux-helpers.Dockerfile" "$TOOLS_DIR")
 		# BuildKit's timestamped provenance can change the image ID without changing the compiler.
@@ -183,29 +211,29 @@ build_binary() {
 		win) build_helper mvd-fileui "$TOOLS_DIR/fileui/src/pick.cpp" ;;
 	esac
 
+	stage "Bundle host JavaScript"
 	"$ROOT_DIR/node_modules/.bin/esbuild" src/index.js \
 		--target="${pkg_target%%-*}" --outfile="$bundled_dir/index.js" "${opts[@]}"
+	stage "Package native host ($pkg_target)"
 	(
 		cd "$bundled_dir"
 		"$ROOT_DIR/node_modules/.bin/pkg" index.js \
 			--output "$build_dir/$APP_NAME$ext" "${pkg_opts[@]}"
 	)
 	chmod +x "$build_dir/$APP_NAME$ext"
+	stage "Verify native host"
 	inspect binary "$target" host "$build_dir/$APP_NAME$ext"
 	if [[ "$command" == build ]]; then inspect smoke "$target" "$build_dir"; fi
 }
 
-create_installer() {
-	local target=$1
-	log_info "Creating installer for target: $target"
-
+create_distribution() {
 	local build_dir="$BUILD_ROOT/$target"
+	local payload_dir="$build_dir" stage_dir=""
 
 	mkdir -p "$output"
 
 	if [[ "$system" == win ]]; then
 		# WINDOWS (NSIS)
-		check_tool "makensis"
 		local nsis_dir="$work/nsis-$target"
 		mkdir -p "$nsis_dir"
 
@@ -215,22 +243,17 @@ create_installer() {
 		cp "$RESOURCES_DIR/windows/icon.ico" "$nsis_dir/"
 		cp "$ROOT_DIR/LICENSE.txt" "$nsis_dir/"
 
-		local installer_name="$artifact"
-
-		log_info "  -> Running makensis..."
+		stage "Create NSIS installer $artifact"
 		(
 			cd "$nsis_dir"
-			makensis -DVERSION="$VERSION" -DOUTFILE="$installer_name" installer.nsh
+			makensis -DVERSION="$VERSION" -DOUTFILE="$artifact" installer.nsh
 		)
 
-		mv "$nsis_dir/$installer_name" "$output/$installer_name"
-		inspect dist "$target" "$output" "$build_dir"
+		mv "$nsis_dir/$artifact" "$output/$artifact"
 
 	elif [[ "$system" == mac ]]; then
 		# MACOS (DMG)
-		check_tool "create-dmg"
 		local app_name_dir="$work/$APP_NAME.app"
-		local dmg_name="$artifact"
 		local min_system_version="$baseline"
 
 		local macos_dir="$app_name_dir/Contents/MacOS"
@@ -276,11 +299,11 @@ EOF
 		[[ -f "$RESOURCES_DIR/mac/AppIcon.icns" ]] && cp "$RESOURCES_DIR/mac/AppIcon.icns" "$resources_dir/"
 
 		# Ad-hoc sign
-		log_info "  -> Signing app bundle..."
+		stage "Sign macOS app bundle"
 		codesign --force --deep --sign - "$app_name_dir"
 
 		# Create DMG
-		log_info "  -> Creating DMG..."
+		stage "Create disk image $artifact"
 		create-dmg \
 			--volname "Max Video Downloader CoApp" \
 			--volicon "$RESOURCES_DIR/mac/AppIcon.icns" \
@@ -292,29 +315,27 @@ EOF
 			--app-drop-link 478 288 \
 			--add-file "README.txt" "resources/mac/README.txt" 734 288 \
 			--hide-extension "${APP_NAME}.app" \
-			"$output/$dmg_name" \
+			"$output/$artifact" \
 			"$app_name_dir"
-
-		inspect dist "$target" "$output" "$macos_dir"
-		rm -rf "$app_name_dir"
+		payload_dir="$macos_dir"
+		stage_dir="$app_name_dir"
 
 	else
 		# LINUX (TAR.GZ)
-		local tar_name="$artifact"
-		local stage_dir="$work/mvdcoapp"
+		stage_dir="$work/mvdcoapp"
 		mkdir -p "$stage_dir"
 
 		cp "$build_dir"/* "$stage_dir/"
 		cp "$ROOT_DIR/LICENSE.txt" "$RESOURCES_DIR/linux/README.md" "$stage_dir/"
 
 		printf '%s\n' "$VERSION" > "$stage_dir/VERSION"
-		log_info "  -> Creating tarball..."
-		COPYFILE_DISABLE=1 tar -czf "$output/$tar_name" -C "$work" mvdcoapp
-		inspect dist "$target" "$output" "$build_dir"
-
-		rm -rf "$stage_dir"
-		log_info "Tarball created: $tar_name"
+		stage "Create tarball $artifact"
+		COPYFILE_DISABLE=1 tar -czf "$output/$artifact" -C "$work" mvdcoapp
 	fi
+
+	stage "Verify distribution $artifact"
+	inspect dist "$target" "$output" "$payload_dir"
+	if [[ -n "$stage_dir" ]]; then rm -rf "$stage_dir"; fi
 }
 
 usage() {
@@ -383,16 +404,79 @@ esac
 if [[ -d "$LLVM_MINGW_ROOT/bin" ]]; then
 	export PATH="$LLVM_MINGW_ROOT/bin:$PATH"
 fi
-if [[ -z "${READELF:-}" ]] && ! command -v readelf >/dev/null && command -v greadelf >/dev/null; then
-	export READELF=greadelf
-fi
-
 if [[ "$selection" == all ]]; then
 	selected="$all_targets"
 else
 	selected="${selection:-$(detect_target)}"
-	inspect target "$selected" >/dev/null
 fi
+
+target_metadata=()
+missing_tools=()
+brew_formulas=()
+host_os=$(uname -s)
+check_prerequisite file
+missing_npm=
+if [[ "$command" != verify && ( ! -x node_modules/.bin/esbuild || ! -x node_modules/.bin/pkg ) ]]; then
+	missing_npm=1
+fi
+checked_systems=' '
+for target in $selected; do
+	metadata=$(inspect target "$target")
+	target_metadata+=("$target $metadata")
+	read -r _ _ system arch _ <<< "$metadata"
+	if [[ "$system" == win && "$command" != verify ]]; then
+		tool_arch=x86_64
+		[[ "$arch" != arm64 ]] || tool_arch=aarch64
+		check_prerequisite "$LLVM_MINGW_ROOT/bin/$tool_arch-w64-mingw32-g++"
+		check_prerequisite "$LLVM_MINGW_ROOT/bin/$tool_arch-w64-mingw32-windres"
+	fi
+	if [[ "$checked_systems" == *" $system "* ]]; then continue; fi
+	checked_systems+="$system "
+	case "$system" in
+	win)
+		check_prerequisite "${LLVM_READOBJ:-llvm-readobj}"
+		if [[ "$command" != build ]]; then
+			if [[ -n "${SEVEN_ZIP:-}" ]]; then check_prerequisite "$SEVEN_ZIP"
+			else check_prerequisite 7zz sevenzip
+			fi
+		fi
+		if [[ "$command" == dist ]]; then check_prerequisite makensis makensis; fi
+		;;
+	mac)
+		check_prerequisite otool
+		if [[ "$command" != verify ]]; then check_prerequisite xcrun; fi
+		if [[ "$command" != build ]]; then
+			for tool in hdiutil codesign plutil; do check_prerequisite "$tool"; done
+		fi
+		if [[ "$command" == dist ]]; then check_prerequisite create-dmg create-dmg; fi
+		;;
+	linux)
+		resolve_readelf
+		if [[ -n "${READELF:-}" ]]; then
+			export READELF
+			check_prerequisite "$READELF"
+		else
+			check_prerequisite readelf binutils
+		fi
+		if [[ "$command" != verify ]]; then check_prerequisite docker; fi
+		if [[ "$command" != build ]]; then check_prerequisite tar; fi
+		;;
+	esac
+done
+if [[ ${#missing_tools[@]} -gt 0 || -n "$missing_npm" ]]; then
+	status_line 31 "ERROR: Missing prerequisites for $command ${selection:-$selected}" >&2
+	if [[ ${#missing_tools[@]} -gt 0 ]]; then
+		printf '  - %s\n' "${missing_tools[@]}" | sort -u >&2
+	fi
+	if [[ -n "$missing_npm" ]]; then log_info "  Run npm ci for esbuild and pkg." >&2; fi
+	if [[ "$host_os" == Darwin && ${#brew_formulas[@]} -gt 0 ]]; then
+		log_info "  Homebrew: brew install ${brew_formulas[*]}" >&2
+	fi
+	log_info "  See README.md#native-build-requirements for platform setup and tool overrides." >&2
+	exit 1
+fi
+
+log_info "CoApp $VERSION | $command ${selection:-$selected}"
 
 if [[ "$command" == dist && "$selection" == all ]]; then
 	initial_inputs=$(inspect fingerprint)
@@ -406,21 +490,21 @@ if [[ "$command" != verify ]]; then
 	output="$work/dist"
 fi
 
-for target in $selected; do
-	metadata=$(inspect target "$target")
-	read -r pkg_target platform system arch baseline helper_baseline artifact <<< "$metadata"
+for metadata in "${target_metadata[@]}"; do
+	read -r target pkg_target platform system arch baseline helper_baseline artifact <<< "$metadata"
 	ext=
 	[[ "$system" != win ]] || ext=.exe
 	case "$command" in
-		verify) inspect dist "$target" "$DIST_DIR" ;;
-		build) build_binary ;;
-		dist) build_binary; create_installer "$target" ;;
+		verify) stage "Verify distribution $artifact"; inspect dist "$target" "$DIST_DIR" ;;
+		build) build_binary; status_line 32 "  [$target] Built build/$target/" ;;
+		dist) build_binary; create_distribution ;;
 	esac
 done
 
 if [[ "$command" == verify && "$selection" == all ]]; then
 	if [[ -f "$BUILD_ROOT/release.sha256" ]]; then
 		inspect release "$DIST_DIR" "$BUILD_ROOT/release.sha256"
+		status_line 32 "Release record verified"
 	else
 		if [[ -f "$DIST_DIR/CHECKSUMS.sha256" ]]; then inspect verify-checksums "$DIST_DIR"; fi
 		log_info "Artifact inspection finished without a release record. Run dist all before publishing."
@@ -430,14 +514,17 @@ fi
 if [[ "$command" == dist ]]; then
 	mkdir -p "$DIST_DIR"
 	if [[ "$selection" == all ]]; then
+		log_info "  [release] Generate checksums and seal release set"
 		cp "$RESOURCES_DIR/linux/install.sh" "$output/install.sh"
 		chmod +x "$output/install.sh"
 		inspect checksums "$output"
 		inspect seal "$output" "$work/release.sha256" "$initial_inputs"
 		mv -f "$output/"* "$DIST_DIR/"
 		mv -f "$work/release.sha256" "$BUILD_ROOT/release.sha256"
+		status_line 32 "Verified release set available in dist/"
 	else
 		mv -f "$output/$artifact" "$DIST_DIR/"
 		rm -f "$DIST_DIR/CHECKSUMS.sha256" "$BUILD_ROOT/release.sha256"
+		status_line 32 "Verified distribution available at dist/$artifact"
 	fi
 fi

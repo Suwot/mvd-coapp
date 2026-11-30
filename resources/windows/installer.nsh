@@ -64,9 +64,7 @@ Var Radio_Machine
 !include "nsDialogs.nsh"
 !include "FileFunc.nsh"
 !include "WinMessages.nsh"
-!include "StrFunc.nsh"
 !include "UAC.nsh"
-${Using:StrFunc} StrRep
 !insertmacro GetParent
 
 !define MUI_ABORTWARNING

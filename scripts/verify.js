@@ -12,15 +12,28 @@ const json = name => JSON.parse(fs.readFileSync(path.join(root, name), 'utf8'));
 const targets = json('scripts/targets.json');
 const { version } = json('package.json');
 
+function statusLine(stream, color, message) {
+    if (stream.isTTY && !process.env.NO_COLOR && process.env.TERM !== 'dumb') {
+        message = '\x1b[' + color + 'm' + message + '\x1b[0m';
+    }
+    stream.write(message + '\n');
+}
+
 function requireCheck(condition, message) {
     if (!condition) throw new Error(message);
 }
 
-function run(command, args) {
+function run(command, args, live = false) {
     try {
-        return execFileSync(command, args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+        return execFileSync(command, args, {
+            encoding: 'utf8',
+            maxBuffer: 16 * 1024 * 1024,
+            stdio: live ? ['ignore', 'inherit', 'inherit'] : ['ignore', 'pipe', 'pipe']
+        });
     } catch (error) {
-        throw new Error(command + ' ' + args.join(' ') + ': ' + (error.stderr?.trim() || error.message));
+        const step = [path.basename(command), args[0]].filter(Boolean).join(' ');
+        const detail = [error.stdout?.trim(), error.stderr?.trim()].filter(Boolean).join('\n');
+        throw new Error(step + ' failed\n' + (detail || error.message));
     }
 }
 
@@ -141,7 +154,9 @@ function executable(target, kind, file) {
         requireCheck(expected.test(format), 'Wrong executable architecture or format: ' + format.trim());
         const bytes = target.os === 'win' || kind !== 'helper' ? fs.readFileSync(file) : null;
         if (target.os === 'mac') {
-            for (const warning of checkMacLoads(run('otool', ['-l', file]), target, kind)) console.warn('WARNING: ' + warning);
+            for (const warning of checkMacLoads(run('otool', ['-l', file]), target, kind)) {
+                statusLine(process.stderr, 33, 'WARNING: ' + warning);
+            }
         } else if (target.os === 'linux') {
             checkLinux(file, target);
         } else {
@@ -179,8 +194,8 @@ async function distribution(target, dir, staged) {
         const names = ['mvdcoapp', 'ffmpeg', 'mvd-diskspace'];
         if (target.os !== 'linux') names.push('mvd-fileui');
         if (target.os === 'mac') {
-            run('hdiutil', ['verify', file]);
-            run('hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', temp, file]);
+            run('hdiutil', ['verify', file], true);
+            run('hdiutil', ['attach', '-readonly', '-nobrowse', '-mountpoint', temp, file], true);
             mounted = true;
             const app = path.join(temp, 'mvdcoapp.app');
             requireCheck(fs.readlinkSync(path.join(temp, 'Applications')) === '/Applications', 'Missing Applications shortcut');
@@ -201,7 +216,7 @@ async function distribution(target, dir, staged) {
             const uninstaller = payload.indexOf('uninstall.exe');
             if (uninstaller !== -1) payload.splice(uninstaller, 1);
             requireCheck(payload.sort().join('\n') === names.map(name => name + ext).sort().join('\n'), 'Unexpected NSIS payload');
-            run(zip, ['x', '-y', '-o' + temp, file, ...names.map(name => name + ext)]);
+            run(zip, ['x', '-y', '-o' + temp, file, ...names.map(name => name + ext)], true);
         } else {
             const tarNames = ['README.md', 'LICENSE.txt', 'VERSION'];
             const entries = run('tar', ['-tf', file]).trim().split('\n').filter(name => name !== 'mvdcoapp/');
@@ -224,10 +239,10 @@ async function distribution(target, dir, staged) {
                 kind === 'ffmpeg' && target.os !== 'mac' ? path.join(root, 'bin', target.platform, filename) : null;
             if (original) requireCheck(fileHash(extracted) === fileHash(original), filename + ' does not match its build input');
         }
-        console.log(target.name + ': static distribution checks passed');
+        statusLine(process.stdout, 32, '  [' + target.name + '] Static distribution checks passed');
         await smokeHost(target, bin);
     } finally {
-        if (mounted) run('hdiutil', ['detach', temp]);
+        if (mounted) run('hdiutil', ['detach', temp], true);
         fs.rmSync(temp, { recursive: true, force: true });
     }
 }
@@ -240,14 +255,14 @@ async function smokeHost(target, bin) {
     }
     if (translated || process.platform !== nativeOs || process.arch !== target.arch) {
         const reason = translated ? 'Rosetta detected; packaged smoke skipped' : 'execution unavailable in this invocation';
-        console.log(target.name + ': ' + reason + '; static checks only');
+        statusLine(process.stdout, 33, '  [' + target.name + '] Runtime smoke skipped (' + reason + '); static checks only');
         return;
     }
     const ext = target.os === 'win' ? '.exe' : '';
     await smoke(path.join(bin, 'mvdcoapp' + ext), path.join(bin, 'ffmpeg' + ext), {
         version, nodeVersion: target.nodeVersion, arch: target.arch, platform: nativeOs, ffmpegVersion: expectedFFmpeg()
     });
-    console.log(target.name + ': packaged handshake, disk-space helper and FFmpeg smoke passed on ' + process.platform + ' ' + os.release() +
+    statusLine(process.stdout, 32, '  [' + target.name + '] Runtime smoke passed (native handshake, disk-space helper, FFmpeg) on ' + process.platform + ' ' + os.release() +
         ' (' + process.arch + '; runner CPU/guest mode is not inferred)');
 }
 
@@ -336,7 +351,7 @@ module.exports = { targetInfo, checkMacLoads, releaseDigest, releaseFiles };
 
 if (require.main === module) {
     main(process.argv.slice(2)).catch(error => {
-        console.error(error.message);
+        statusLine(process.stderr, 31, 'ERROR: ' + error.message);
         process.exitCode = 1;
     });
 }
