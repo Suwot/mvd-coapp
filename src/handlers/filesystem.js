@@ -2,9 +2,10 @@ import fs, { promises as fsp } from 'fs';
 import path from 'path';
 import os from 'os';
 import { spawn } from 'child_process';
-import { logDebug, normalizeForFsWindows, CoAppError, checkBinaries, sanitizeFilename, ensureUniqueFilename } from '../utils/utils';
+import { logDebug, normalizeForFsWindows, CoAppError, checkBinaries, sanitizeFilename, ensureUniqueFilename, resolveExistingDirectory } from '../utils/utils';
 import { getLinuxDialog } from '../core/linux-dialog';
 import { register } from '../core/processes';
+import { isDownloadPathInUse } from './downloader';
 
 const getPath = (p) => normalizeForFsWindows(p.path || p.filePath);
 
@@ -260,17 +261,16 @@ async function getChooseDirectoryCommand(title, defaultPath) {
 }
 
 async function getChooseSaveLocationCommand(defaultName, title, defaultPath) {
+    const suggestName = directory => defaultName && ensureUniqueFilename(directory, defaultName, isDownloadPathInUse);
     if (os.platform() === 'darwin' || os.platform() === 'win32') {
         const fileuiPath = checkBinaries('fileui');
-        const args = ['--mode', 'save-file', '--title', title, '--name', defaultName];
-        if (defaultPath) args.push('--initial', defaultPath);
-        else if (os.platform() === 'win32') {
-            const dl = path.join(os.homedir(), 'Downloads');
-            if (fs.existsSync(dl)) args.push('--initial', dl);
-        }
+        const initial = resolveExistingDirectory(defaultPath)
+            || resolveExistingDirectory(path.join(os.homedir(), 'Downloads'))
+            || os.homedir();
+        const args = ['--mode', 'save-file', '--title', title, '--initial', initial, '--name', suggestName(initial)];
         return { cmd: fileuiPath, args };
     }
-    return await getLinuxDialog('save', title, defaultPath, defaultName);
+    return await getLinuxDialog('save', title, defaultPath, suggestName);
 }
 
 // --- Internal Helpers ---

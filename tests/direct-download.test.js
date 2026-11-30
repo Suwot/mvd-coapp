@@ -175,6 +175,35 @@ test('native host preserves destinations and owns tool lifetimes', { timeout: 30
     await send({ command: 'cancel-download-v2', downloadId: 'fixture' });
     assert.equal((await throughPhysical).canceled, true);
 
+    if (process.platform === 'darwin') {
+        await fs.writeFile(path.join(dir, 'mvd-fileui'), `#!/usr/bin/env node
+const path = require('path');
+const args = process.argv.slice(2);
+const get = flag => args[args.indexOf(flag) + 1];
+if (get('--title') === 'cancel') process.exit(1);
+console.log(path.join(get('--initial'), get('--title') === 'replace' ? 'clip (1).mp4' : get('--name')));
+`, { mode: 0o755 });
+        const reserved = once(hosted, 'response');
+        const holding = download('/pause', { filename: 'clip.mp4', saveDir: physical, allowOverwrite: false });
+        await reserved;
+        await fs.writeFile(path.join(physical, 'clip (1).mp4'), 'existing');
+        const save = title => send({
+            command: 'fileSystem', operation: 'chooseSaveLocation',
+            params: { defaultName: 'clip.mp4', defaultPath: alias, title }
+        });
+        const suggested = await save('use suggestion');
+        assert.equal(suggested.path, path.join(alias, 'clip (2).mp4'));
+        assert.equal(suggested.willOverwrite, false);
+        await assert.rejects(fs.access(suggested.path), { code: 'ENOENT' });
+        const replacement = await save('replace');
+        assert.equal(replacement.path, path.join(alias, 'clip (1).mp4'));
+        assert.equal(replacement.willOverwrite, true);
+        assert.equal((await save('cancel')).key, 'USER_CANCELLED');
+        await send({ command: 'cancel-download-v2', downloadId: 'fixture' });
+        assert.equal((await holding).canceled, true);
+        assert.equal((await save('use suggestion')).filename, 'clip.mp4');
+    }
+
     const headers = { Authorization: 'fixture-request-secret', Cookie: 'fixture-request=secret' };
     assert.equal((await download('/same-origin', { headers })).success, true);
     assert.equal(await fs.readFile(target, 'utf8'), 'same');

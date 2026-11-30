@@ -2,7 +2,7 @@ import { spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { logDebug, CoAppError } from '../utils/utils';
+import { logDebug, CoAppError, resolveExistingDirectory } from '../utils/utils';
 import { fileURLToPath } from 'url';
 import { randomBytes } from 'crypto';
 
@@ -143,27 +143,34 @@ function runDirectTool(tool, type, options) {
             break;
     }
 
-    const seedPath = (options.defaultPath && fs.existsSync(options.defaultPath)) ? options.defaultPath : resolveDownloads();
     if (type === 'directory') {
+        const seedPath = (options.defaultPath && fs.existsSync(options.defaultPath)) ? options.defaultPath : resolveDownloads();
         if (tool === 'kdialog') args.push(seedPath);
         else args.push('--filename', seedPath.endsWith('/') ? seedPath : seedPath + '/');
     } else {
-        const filePath = options.defaultName ? path.join(seedPath, options.defaultName) : seedPath;
+        const filePath = options.defaultName ? path.join(options.defaultPath, options.defaultName) : options.defaultPath;
         if (tool === 'kdialog') args.push(filePath);
         else args.push('--filename', filePath);
     }
     return { cmd: tool, args };
 }
 
-export async function getLinuxDialog(type, title, defaultPath, defaultName) {
-    const options = { title, defaultPath, defaultName };
+export async function getLinuxDialog(type, title, defaultPath, suggestName) {
+    const options = { title, defaultPath };
+    let downloads;
+    if (type === 'save') {
+        options.defaultPath = resolveExistingDirectory(defaultPath)
+            || resolveExistingDirectory(downloads = resolveDownloads())
+            || os.homedir();
+        options.defaultName = suggestName(options.defaultPath);
+    }
     const selectedPath = await tryPortalDialog(type, options);
     if (selectedPath) return { selectedPath };
 
     const tool = pickDirectTool();
     if (tool) return runDirectTool(tool, type, options);
 
-    const downloads = resolveDownloads();
+    downloads ??= resolveDownloads();
     return type === 'directory' ? { selectedPath: downloads } : { fallbackDirectory: downloads };
 }
 

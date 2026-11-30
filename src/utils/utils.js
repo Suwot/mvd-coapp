@@ -228,6 +228,16 @@ export function sanitizeFilename(filename, fallback, container) {
     return `${base}${ext}`;
 }
 
+export function resolveExistingDirectory(directory) {
+    if (!directory) return null;
+    try {
+        const absolute = path.resolve(directory);
+        return fs.statSync(normalizeForFsWindows(absolute)).isDirectory() ? absolute : null;
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Ensure filename is unique in directory
  */

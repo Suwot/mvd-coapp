@@ -47,6 +47,7 @@ test('Linux portal preserves a response emitted before the method returns', { sk
     const desktop = '/org/freedesktop/portal/desktop';
     const handle = desktop + '/request/early';
     const selected = path.join(dir, 'name.srt');
+    fs.writeFileSync(selected, 'original');
 
     class Request extends Interface {
         Response(code, values) { return [code, values]; }
@@ -56,7 +57,7 @@ test('Linux portal preserves a response emitted before the method returns', { sk
         SaveFile(_parent, title, options) {
             assert.equal(options.current_folder.signature, 'ay');
             assert.deepEqual(options.current_folder.value, Buffer.from(dir + '\0'));
-            assert.equal(options.current_name.value, 'name.srt');
+            assert.equal(options.current_name.value, 'name (1).srt');
             const request = new Request('org.freedesktop.portal.Request');
             bus.export(handle, request);
             request.Response(title === 'cancel' ? 1 : 0, { uris: new Variant('as', [pathToFileURL(selected).href]) });
@@ -74,7 +75,11 @@ test('Linux portal preserves a response emitted before the method returns', { sk
                 params: { title, defaultPath: dir, defaultName: 'name.srt' } });
             assert.equal(result.success, true);
             if (title === 'cancel') assert.equal(result.cancelled, true);
-            else assert.equal(result.path, selected);
+            else {
+                assert.equal(result.path, selected);
+                assert.equal(result.willOverwrite, true);
+                assert.equal(fs.readFileSync(selected, 'utf8'), 'original');
+            }
         }
     } finally {
         bus.disconnect();
@@ -106,6 +111,24 @@ test('Linux headless Save As preserves the extension and reports disk space for 
         const reply = await host.request({ command: 'get-disk-space', path: '/dev/shm/does-not-exist' });
         assert.ok(Math.abs(reply.freeDiskSpace - stat.bavail * stat.bsize) < 1024 * 1024);
     }
+
+    fs.writeFileSync(path.join(dir, 'which'), '#!/bin/sh\n[ "$1" = zenity ]\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(dir, 'zenity'), `#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --filename ]; then
+        printf '%s\\n' "$2"
+        exit 0
+    fi
+    shift
+done
+exit 2
+`, { mode: 0o755 });
+    const graphicalHost = connect(t, packaged, { ...env, DISPLAY: ':99' });
+    const suggestion = await graphicalHost.request({ command: 'fileSystem', operation: 'chooseSaveLocation',
+        params: { defaultName: 'name.srt', defaultPath: path.join(downloads, 'name.srt') } });
+    assert.equal(suggestion.path, path.join(downloads, 'name (1).srt'));
+    assert.equal(suggestion.willOverwrite, false);
+    assert.equal(fs.existsSync(suggestion.path), false);
 });
 
 test('Linux installer uninstalls only after explicit action', {

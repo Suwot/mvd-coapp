@@ -42,7 +42,8 @@ function fileIdentity(fullPath) {
     return stat && `${stat.dev}:${stat.ino}`;
 }
 
-function isPathInUse(fullPath) {
+export function isDownloadPathInUse(fullPath) {
+    if (activeDownloads.size === 0) return false;
     const directory = path.dirname(fullPath);
     const directoryId = fileIdentity(directory);
     const filename = path.basename(fullPath);
@@ -307,10 +308,10 @@ async function startDownload(params, responder) {
     const physicalDir = fs.realpathSync.native(normalizeForFsWindows(resolvedDir));
     const fallback = /^[a-z0-9_-]+$/i.test(downloadId) ? `download-${downloadId}` : 'download';
     const sanitized = sanitizeFilename(filename, fallback, container);
-    const replaceExisting = allowOverwrite && !isPathInUse(path.join(physicalDir, filename));
+    const replaceExisting = allowOverwrite && !isDownloadPathInUse(path.join(physicalDir, filename));
     const finalFilename = replaceExisting
         ? filename
-        : ensureUniqueFilename(physicalDir, sanitized, isPathInUse);
+        : ensureUniqueFilename(physicalDir, sanitized, isDownloadPathInUse);
     
     const finalPath = path.resolve(resolvedDir, finalFilename);
     const reservation = path.join(physicalDir, finalFilename);

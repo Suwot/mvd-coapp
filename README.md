@@ -351,6 +351,8 @@ CoApp manages native process execution, download reservations, filesystem access
 
 FFmpeg writes directly to the selected destination, respecting the extension's overwrite authorization. Live recordings are visible on disk during execution, and graceful Stop allows FFmpeg to finalize the available output.
 
+Save As suggests an available filename in the initial folder, using the last selected or configured folder when it exists. Otherwise it uses Downloads when available, then the home folder. The suggestion leaves the filename editable and creates no reservation. The picker handles overwrite confirmation, and the download resolves its destination when it starts.
+
 Direct HTTP downloads validate the response and wait for incoming data before opening an approved replacement. Partial HTTP responses are accepted only when they represent the complete requested file.
 
 ### Diagnostics and privacy
