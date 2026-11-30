@@ -240,6 +240,8 @@ For example, to build a Windows x64 installer:
 
 Native executables are written to `build/<target>/`, and distribution packages to `dist/`.
 
+For an occasional clean helper rebuild, append `--clean` to `build` or `dist`. From the parent workspace, use `npm run dist:all -- --clean`. This clears the selected platforms’ helper binaries and cache fingerprints once per platform, then rebuilds the selected targets’ normal output directories. Supplied FFmpeg binaries are preserved.
+
 Build and distribution output shows the stage and target alongside live tool output. CoApp uses cyan for stages, green for success, yellow for warnings and skipped checks, and red for errors in interactive terminals. Set `NO_COLOR=1` to disable CoApp's colors.
 
 ### Build verification

@@ -103,6 +103,7 @@ build_helper() {
 	local cache="$BIN_DIR/$platform/$helper$ext"
 	local output="$work/$target-$helper$ext"
 	local key resource description resource_template=""
+	if [[ "$rebuild_helpers" == true ]]; then rm -f -- "$cache" "$cache.key"; fi
 	local flags=(-O2 -ffunction-sections -fdata-sections)
 	[[ "$system" == mac ]] || flags+=(-Wl,--gc-sections -Wl,--as-needed)
 	if [[ "$system" == win ]]; then
@@ -167,6 +168,7 @@ build_binary() {
 	local build_dir="$BUILD_ROOT/$target"
 	local bundled_dir="$work/bundled-$target"
 	local cxx windres toolchain tool_arch mac_sdk linux_image docker_platform
+	local rebuild_helpers=false
 	local -a opts=(--bundle --platform=node --minify) pkg_opts=(--target "$pkg_target")
 	stage "Verify supplied FFmpeg"
 	inspect binary "$target" ffmpeg "$ffmpeg"
@@ -202,6 +204,11 @@ build_binary() {
 		;;
 	esac
 
+	if [[ "$clean_rebuild" == true && "$cleaned_platforms" != *" $platform "* ]]; then
+		stage "Clean helper cache for $platform"
+		rebuild_helpers=true
+		cleaned_platforms+="$platform "
+	fi
 	rm -rf "$build_dir"
 	mkdir -p "$build_dir"
 	cp "$ffmpeg" "$build_dir/"
@@ -339,7 +346,8 @@ EOF
 }
 
 usage() {
-	printf 'Usage: %s {build|dist|verify} [target|all]\n' "$0"
+	printf 'Usage: %s {build|dist} [target|all] [--clean]\n' "$0"
+	printf '       %s verify [target|all]\n' "$0"
 	printf '       %s {publish|scan}\n' "$0"
 	printf 'Targets: %s\n' "$(inspect targets)"
 }
@@ -379,9 +387,23 @@ publish_release() {
 
 check_tool node
 command=${1:-}
-selection=${2:-}
 if [[ "$command" == --help || "$command" == -h ]]; then usage; exit 0; fi
-if [[ $# -gt 2 ]]; then usage; exit 1; fi
+if [[ $# -gt 0 ]]; then shift; fi
+selection=
+clean_rebuild=false
+for arg in "$@"; do
+	case "$arg" in
+	--clean)
+		[[ "$command" == build || "$command" == dist ]] || fail "$arg is only supported by build and dist"
+		clean_rebuild=true
+		;;
+	-*) fail "Unknown option: $arg" ;;
+	*)
+		[[ -z "$selection" ]] || fail "Select only one target or all"
+		selection=$arg
+		;;
+	esac
+done
 VERSION=$(inspect versions)
 all_targets=$(inspect targets)
 
@@ -405,9 +427,9 @@ if [[ -d "$LLVM_MINGW_ROOT/bin" ]]; then
 	export PATH="$LLVM_MINGW_ROOT/bin:$PATH"
 fi
 if [[ "$selection" == all ]]; then
-	selected="$all_targets"
+	read -r -a selected <<< "$all_targets"
 else
-	selected="${selection:-$(detect_target)}"
+	selected=("${selection:-$(detect_target)}")
 fi
 
 target_metadata=()
@@ -420,7 +442,7 @@ if [[ "$command" != verify && ( ! -x node_modules/.bin/esbuild || ! -x node_modu
 	missing_npm=1
 fi
 checked_systems=' '
-for target in $selected; do
+for target in "${selected[@]}"; do
 	metadata=$(inspect target "$target")
 	target_metadata+=("$target $metadata")
 	read -r _ _ system arch _ <<< "$metadata"
@@ -464,7 +486,7 @@ for target in $selected; do
 	esac
 done
 if [[ ${#missing_tools[@]} -gt 0 || -n "$missing_npm" ]]; then
-	status_line 31 "ERROR: Missing prerequisites for $command ${selection:-$selected}" >&2
+	status_line 31 "ERROR: Missing prerequisites for $command ${selection:-${selected[0]}}" >&2
 	if [[ ${#missing_tools[@]} -gt 0 ]]; then
 		printf '  - %s\n' "${missing_tools[@]}" | sort -u >&2
 	fi
@@ -476,7 +498,7 @@ if [[ ${#missing_tools[@]} -gt 0 || -n "$missing_npm" ]]; then
 	exit 1
 fi
 
-log_info "CoApp $VERSION | $command ${selection:-$selected}"
+log_info "CoApp $VERSION | $command ${selection:-${selected[0]}}"
 
 if [[ "$command" == dist && "$selection" == all ]]; then
 	initial_inputs=$(inspect fingerprint)
@@ -490,6 +512,7 @@ if [[ "$command" != verify ]]; then
 	output="$work/dist"
 fi
 
+cleaned_platforms=' '
 for metadata in "${target_metadata[@]}"; do
 	read -r target pkg_target platform system arch baseline helper_baseline artifact <<< "$metadata"
 	ext=
