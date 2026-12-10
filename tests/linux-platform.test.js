@@ -60,7 +60,8 @@ test('Linux portal preserves a response emitted before the method returns', { sk
             assert.equal(options.current_name.value, 'name (1).srt');
             const request = new Request('org.freedesktop.portal.Request');
             bus.export(handle, request);
-            request.Response(title === 'cancel' ? 1 : 0, { uris: new Variant('as', [pathToFileURL(selected).href]) });
+            const status = { cancel: 1, fail: 2 }[title] ?? 0;
+            request.Response(status, { uris: new Variant('as', [pathToFileURL(selected).href]) });
             bus.unexport(handle);
             return handle;
         }
@@ -70,12 +71,19 @@ test('Linux portal preserves a response emitted before the method returns', { sk
         await bus.requestName('org.freedesktop.portal.Desktop');
         bus.export(desktop, new Chooser('org.freedesktop.portal.FileChooser'));
         const host = connect(t, packaged, env);
-        for (const title of ['select', 'cancel']) {
+        for (const title of ['select', 'cancel', 'fail']) {
             const result = await host.request({ command: 'fileSystem', operation: 'chooseSaveLocation',
-                params: { title, defaultPath: dir, defaultName: 'name.srt' } });
+                params: { title, defaultPath: dir, defaultName: 'name.srt', allowFallback: false } });
+            if (title === 'fail') {
+                assert.equal(result.success, false);
+                assert.deepEqual(result.pickerFailure, { stage: 'picker', code: 'EIO' });
+                assert.equal(result.cancelled, undefined);
+                continue;
+            }
             assert.equal(result.success, true);
             if (title === 'cancel') assert.equal(result.cancelled, true);
             else {
+                assert.equal(result.isAutoFallback, false);
                 assert.equal(result.path, selected);
                 assert.equal(result.willOverwrite, true);
                 assert.equal(fs.readFileSync(selected, 'utf8'), 'original');
@@ -86,7 +94,7 @@ test('Linux portal preserves a response emitted before the method returns', { sk
     }
 });
 
-test('Linux headless Save As preserves the extension and reports disk space for the destination', {
+test('Linux headless resolution marks automatic destinations and keeps explicit failures pathless', {
     skip: !platformTests, timeout: 10000
 }, async t => {
     const { dir, env } = fixture(t);
@@ -105,6 +113,18 @@ test('Linux headless Save As preserves the extension and reports disk space for 
     assert.equal(path.extname(result.path), '.srt');
     assert.notEqual(result.path, path.join(downloads, 'name.srt'));
     assert.equal(fs.readFileSync(path.join(downloads, 'name.srt'), 'utf8'), 'original');
+    assert.deepEqual(result.pickerFailure, { stage: 'picker', code: 'ENOSYS' });
+    const automaticFolder = await host.request({ command: 'fileSystem', operation: 'chooseDirectory' });
+    assert.equal(automaticFolder.isAutoFallback, true);
+    assert.equal(automaticFolder.selectedPath, downloads);
+    assert.deepEqual(automaticFolder.pickerFailure, { stage: 'picker', code: 'ENOSYS' });
+    for (const operation of ['chooseDirectory', 'chooseSaveLocation']) {
+        const rejected = await host.request({ command: 'fileSystem', operation, params: { allowFallback: false } });
+        assert.equal(rejected.success, false);
+        assert.equal(rejected.path, undefined);
+        assert.equal(rejected.selectedPath, undefined);
+        assert.deepEqual(rejected.pickerFailure, { stage: 'picker', code: 'ENOSYS' });
+    }
     assert.ok((await host.request({ command: 'get-disk-space', path: downloads })).freeDiskSpace > 0);
     if (fs.existsSync('/dev/shm')) {
         const stat = fs.statfsSync('/dev/shm');
@@ -114,6 +134,17 @@ test('Linux headless Save As preserves the extension and reports disk space for 
 
     fs.writeFileSync(path.join(dir, 'which'), '#!/bin/sh\n[ "$1" = zenity ]\n', { mode: 0o755 });
     fs.writeFileSync(path.join(dir, 'zenity'), `#!/bin/sh
+case "$2" in
+  --directory)
+    case "$4" in
+      cancel) exit 1;;
+      fail) exit 2;;
+      signal) kill -9 $$;;
+      write) printf '%s/name.srt\\n' "$FIXTURE_DOWNLOADS"; exit 0;;
+      select) printf '%s\\n' "$FIXTURE_DOWNLOADS"; exit 0;;
+    esac
+    ;;
+esac
 while [ "$#" -gt 0 ]; do
     if [ "$1" = --filename ]; then
         printf '%s\\n' "$2"
@@ -129,6 +160,19 @@ exit 2
     assert.equal(suggestion.path, path.join(downloads, 'name (1).srt'));
     assert.equal(suggestion.willOverwrite, false);
     assert.equal(fs.existsSync(suggestion.path), false);
+
+    for (const [title, expected] of [
+        ['select', { success: true, selectedPath: downloads, isAutoFallback: false }],
+        ['cancel', { success: true, cancelled: true, key: 'USER_CANCELLED' }],
+        ['fail', { success: false, pickerFailure: { stage: 'picker', code: 'EIO', exitCode: 2, signal: null } }],
+        ['signal', { success: false, pickerFailure: { stage: 'picker', code: 'EIO', exitCode: null, signal: 'SIGKILL' } }],
+        ['write', { success: false, pickerFailure: { stage: 'directory-write', code: 'ENOTDIR' } }]
+    ]) {
+        const response = await graphicalHost.request({ command: 'fileSystem', operation: 'chooseDirectory',
+            params: { title, allowFallback: false } });
+        for (const [key, value] of Object.entries(expected)) assert.deepEqual(response[key], value, title);
+        if (!response.success) assert.equal(response.selectedPath, undefined);
+    }
 });
 
 test('Linux installer uninstalls only after explicit action', {

@@ -69,7 +69,7 @@ async function tryPortalDialog(type, options) {
         if (earlyResponse) receiveResponse(earlyResponse);
         const [code, results] = await wait(response);
         if (code === 1) throw new CoAppError('Dialog cancelled', 'USER_CANCELLED');
-        const uri = results.uris?.value?.[0];
+        const uri = results?.uris?.value?.[0];
         if (code !== 0 || typeof uri !== 'string' || !uri.startsWith('file://')) {
             throw new CoAppError('File chooser did not return a local path', 'EIO');
         }
@@ -77,7 +77,7 @@ async function tryPortalDialog(type, options) {
     } catch (error) {
         logDebug('Portal dialog failed:', error.message);
         if (handle || error.key === 'USER_CANCELLED' || error.key === 'ETIMEDOUT') {
-            throw new CoAppError('Dialog cancelled', 'USER_CANCELLED');
+            throw error;
         }
         return null;
     } finally {
@@ -171,7 +171,7 @@ export async function getLinuxDialog(type, title, defaultPath, suggestName) {
     if (tool) return runDirectTool(tool, type, options);
 
     downloads ??= resolveDownloads();
-    return type === 'directory' ? { selectedPath: downloads } : { fallbackDirectory: downloads };
+    return { fallbackDirectory: downloads };
 }
 
 export function getLinuxInstallerDialog(text, title, canUninstall) {

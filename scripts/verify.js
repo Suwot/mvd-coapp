@@ -260,7 +260,7 @@ async function smokeHost(target, bin) {
     }
     const ext = target.os === 'win' ? '.exe' : '';
     await smoke(path.join(bin, 'mvdcoapp' + ext), path.join(bin, 'ffmpeg' + ext), {
-        version, nodeVersion: target.nodeVersion, arch: target.arch, platform: nativeOs, ffmpegVersion: expectedFFmpeg()
+        version, buildTarget: target.name, nodeVersion: target.nodeVersion, arch: target.arch, platform: nativeOs, ffmpegVersion: expectedFFmpeg()
     });
     statusLine(process.stdout, 32, '  [' + target.name + '] Runtime smoke passed (native handshake, disk-space helper, FFmpeg) on ' + process.platform + ' ' + os.release() +
         ' (' + process.arch + '; runner CPU/guest mode is not inferred)');

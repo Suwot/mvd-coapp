@@ -220,7 +220,7 @@ build_binary() {
 
 	stage "Bundle host JavaScript"
 	"$ROOT_DIR/node_modules/.bin/esbuild" src/index.js \
-		--target="${pkg_target%%-*}" --outfile="$bundled_dir/index.js" "${opts[@]}"
+		--define:process.env.MVD_COAPP_BUILD_TARGET="\"$target\"" --target="${pkg_target%%-*}" --outfile="$bundled_dir/index.js" "${opts[@]}"
 	stage "Package native host ($pkg_target)"
 	(
 		cd "$bundled_dir"

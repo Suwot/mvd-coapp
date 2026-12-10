@@ -37,8 +37,8 @@ const FS_HANDLERS = {
 
     'openFile': openFile,
     'showInFolder': showInFolder,
-    'chooseDirectory': chooseDirectory,
-    'chooseSaveLocation': chooseSaveLocation,
+    'chooseDirectory': params => chooseDestination(params, 'chooseDirectory'),
+    'chooseSaveLocation': params => chooseDestination(params, 'chooseSaveLocation'),
     'deleteFile': deleteFile
 };
 
@@ -91,101 +91,62 @@ async function showInFolder(params) {
     return { success: true, operation: 'showInFolder', filePath };
 }
 
-async function chooseDirectory(params) {
-    const { title = 'Choose Directory', defaultPath } = params;
-    logDebug(`[FS] Request to choose directory: ${title}`);
+async function chooseDestination(params, operation) {
+    const isDirectory = operation === 'chooseDirectory';
+    const { title = isDirectory ? 'Choose Directory' : 'Save As', defaultPath, defaultName = 'untitled', allowFallback } = params;
+    logDebug(`[FS] Request to ${operation}: ${title}`);
 
-    try {
-        const command = await getChooseDirectoryCommand(title, defaultPath);
-        const selectedPath = command.selectedPath
-            ?? (await executeSimple(command.cmd, command.args, true)).replace(/^\uFEFF|\r?\n$/g, '');
-        
-        if (!selectedPath) {
-            logDebug(`[FS] No path selected by user. No path in picker response`);
-            throw new CoAppError('No path selected', 'noDirectorySelected');
-        }
-
-        logDebug(`[FS] User selected directory: ${selectedPath}`);
-        await testWritePermissions(selectedPath);
-        return { success: true, operation: 'chooseDirectory', selectedPath };
-    } catch (err) {
-        const key = err.key || err.code;
-        if (key === 'USER_CANCELLED') {
-            logDebug('[FS] User cancelled directory picker');
-            return { success: true, operation: 'chooseDirectory', cancelled: true, key: 'USER_CANCELLED' };
-        }
-
-        logDebug(`[FS] chooseDirectory failed (${key}), attempting writable fallback`);
-        const fallback = await findWritableFallbackFolder();
-        if (!fallback) {
-            logDebug('[FS] No writable fallback found, throwing original error');
-            throw err;
-        }
-        
-        logDebug(`[FS] Using fallback directory: ${fallback}`);
-        return { 
-            success: true, 
-            operation: 'chooseDirectory', 
-            selectedPath: fallback, 
-            isAutoFallback: true, 
-            originalError: err.message,
-            key: 'directoryAccessFallback'
-        };
-    }
-}
-
-async function chooseSaveLocation(params) {
-    const { defaultName = 'untitled', title = 'Save As', defaultPath } = params;
-    logDebug(`[FS] Request to choose save location: ${title} (default: ${defaultName})`);
-
+    let stage = 'picker';
     let preferredFallback;
     try {
-        const command = await getChooseSaveLocationCommand(defaultName, title, defaultPath);
+        const command = isDirectory
+            ? await getChooseDirectoryCommand(title, defaultPath)
+            : await getChooseSaveLocationCommand(defaultName, title, defaultPath);
         preferredFallback = command.fallbackDirectory;
         if (preferredFallback) throw new CoAppError('No Linux file chooser is available', 'ENOSYS');
         const selectedPath = command.selectedPath
             ?? (await executeSimple(command.cmd, command.args, true)).replace(/^\uFEFF|\r?\n$/g, '');
-
         if (!selectedPath) {
-            logDebug(`[FS] No save path selected by user. No path in picker response`);
-            throw new CoAppError('No path selected', 'noSaveLocationSelected');
+            throw new CoAppError('No path selected', isDirectory ? 'noDirectorySelected' : 'noSaveLocationSelected');
         }
 
-        logDebug(`[FS] User selected save path: ${selectedPath}`);
-        const directory = path.dirname(selectedPath);
+        logDebug(`[FS] User selected path: ${selectedPath}`);
+        const directory = isDirectory ? selectedPath : path.dirname(selectedPath);
+        stage = 'directory-write';
         await testWritePermissions(directory);
-
         return {
             success: true,
-            operation: 'chooseSaveLocation',
-            path: selectedPath,
-            directory,
-            filename: path.basename(selectedPath),
-            willOverwrite: fs.existsSync(normalizeForFsWindows(selectedPath))
+            operation,
+            isAutoFallback: false,
+            ...(isDirectory ? { selectedPath } : {
+                path: selectedPath,
+                directory,
+                filename: path.basename(selectedPath),
+                willOverwrite: fs.existsSync(normalizeForFsWindows(selectedPath))
+            })
         };
     } catch (err) {
-        if (err.key === 'USER_CANCELLED') {
-            logDebug('[FS] User cancelled save location picker');
-            return { success: true, operation: 'chooseSaveLocation', cancelled: true, key: 'USER_CANCELLED' };
+        const key = err.key || err.code || 'internalError';
+        if (key === 'USER_CANCELLED') {
+            return { success: true, operation, cancelled: true, key };
         }
 
-        logDebug(`[FS] chooseSaveLocation failed (${err.key || err.code}), attempting writable fallback`);
-        const fallbackDir = await findWritableFallbackFolder(preferredFallback);
-        if (!fallbackDir) throw err;
+        const pickerFailure = { stage, code: err.nativeCode || key, exitCode: err.exitCode, signal: err.signal };
+        logDebug(`[FS] ${operation} failed:`, pickerFailure, err.message);
+        const directory = allowFallback === false ? null : await findWritableFallbackFolder(preferredFallback);
+        if (!directory) {
+            return { success: false, operation, key, error: err.message, substitutions: err.substitutions, pickerFailure };
+        }
 
-        const finalFilename = sanitizeFilename(defaultName, 'video');
-        const uniqueName = ensureUniqueFilename(fallbackDir, finalFilename);
-        const fallbackPath = path.join(fallbackDir, uniqueName);
-
-        logDebug(`[FS] Using fallback save location: ${fallbackPath}`);
+        const filename = isDirectory ? null : ensureUniqueFilename(directory, sanitizeFilename(defaultName, 'video'));
+        logDebug(`[FS] Using fallback directory: ${directory}`);
         return {
             success: true,
-            operation: 'chooseSaveLocation',
-            path: fallbackPath,
-            directory: fallbackDir,
-            filename: uniqueName,
+            operation,
+            ...(isDirectory ? { selectedPath: directory } : { path: path.join(directory, filename), directory, filename }),
             isAutoFallback: true,
             originalError: err.message,
+            pickerFailure,
             key: 'directoryAccessFallback'
         };
     }
@@ -288,16 +249,16 @@ async function executeSimple(cmd, args, capture = false) {
         }
         child.stderr.setEncoding('utf8').on('data', d => err += d);
 
-        child.on('close', (code) => {
+        child.on('close', (code, signal) => {
             if (code === 0) resolve(out);
             else if (code === 1 && capture) {
                 reject(new CoAppError('Cancelled', 'USER_CANCELLED'));
             } else {
-                reject(new CoAppError(err || `Exit ${code}`, 'EIO'));
+                reject(Object.assign(new CoAppError(err || (signal ? `Signal ${signal}` : `Exit ${code}`), 'EIO'), { exitCode: code, signal }));
             }
         });
         child.on('error', (e) => {
-            reject(new CoAppError(e.message, e.code === 'ENOENT' ? 'ENOENT' : 'EIO'));
+            reject(Object.assign(new CoAppError(e.message, e.code === 'ENOENT' ? 'ENOENT' : 'EIO'), { nativeCode: e.code }));
         });
     });
 }

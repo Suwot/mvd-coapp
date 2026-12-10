@@ -248,7 +248,7 @@ Build and distribution output shows the stage and target alongside live tool out
 
 The shared verifier checks executable formats, processor architectures, embedded runtime versions, FFmpeg identity, deployment targets, library dependencies, package contents and binary integrity.
 
-A native messaging handshake, disk-space query through the packaged helper, and real FFmpeg output are checked when the packaged host can execute in the current environment. The disk-space and FFmpeg checks use a Unicode destination.
+A native messaging handshake with the exact packaged build target, disk-space query through the packaged helper, and real FFmpeg output are checked when the packaged host can execute in the current environment. The disk-space and FFmpeg checks use a Unicode destination.
 
 Static inspection and runtime execution are reported separately. Static checks do not establish runtime compatibility with every supported operating system.
 
@@ -354,6 +354,8 @@ CoApp manages native process execution, download reservations, filesystem access
 FFmpeg writes directly to the selected destination, respecting the extension's overwrite authorization. Live recordings are visible on disk during execution, and graceful Stop allows FFmpeg to finalize the available output.
 
 Save As suggests an available filename in the initial folder, using the last selected or configured folder when it exists. Otherwise it uses Downloads when available, then the home folder. The suggestion leaves the filename editable and creates no reservation. The picker handles overwrite confirmation, and the download resolves its destination when it starts.
+
+`chooseDirectory` and `chooseSaveLocation` return `isAutoFallback: false` after a confirmed, writable selection. Cancellation returns `cancelled: true` and `key: "USER_CANCELLED"` without a destination. Callers can send `params.allowFallback: false` to get a failure without a destination. Omitting the option permits automatic fallback for compatibility. An automatic result is always marked `isAutoFallback: true`, including on Linux without a desktop picker. Both failed and automatic results carry `pickerFailure` with the failing stage and code, plus a helper exit code or signal when known. The original error remains available in the local native log.
 
 Direct HTTP downloads validate the response and wait for incoming data before opening an approved replacement. Partial HTTP responses are accepted only when they represent the complete requested file.
 

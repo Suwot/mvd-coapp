@@ -108,6 +108,7 @@ export function getConnectionInfo() {
         alive: true,
         success: true,
         version: APP_VERSION,
+        buildTarget: process.env.MVD_COAPP_BUILD_TARGET,
         location: process.execPath,
         ffmpegVersion: 'n8.0.1-1.9.5',
         nodeVersion: process.version,
