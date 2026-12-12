@@ -90,6 +90,12 @@ Previous versions, installation packages and release checksums are available und
 
 The browser extension handles media detection, stream interpretation, FFmpeg command construction, download scheduling and the user interface.
 
+The extension and CoApp use one current media execution contract. The extension requires CoApp 1.14.26 or later for this contract and shows its update notice for older hosts. Automatic engine selection can use WASM when available.
+
+CoApp reads FFmpeg stderr incrementally and bounds semantic records to 16 Ki UTF-16 code units. It collects up to 64 Ki UTF-16 code units of input headers, durations and streams across inputs until stream mapping, output or completion. Preview and analysis return that metadata in `inputDescription`. Downloads send it once with the cumulative `ffmpeg` progress observations. Changed observations are sent every 500 ms with a trailing flush before completion.
+
+Download completion carries the final observations and `ffmpeg.stats`, independently of the 32 KiB diagnostic stderr tail. CoApp detects overwrite refusal and missing streams while reading stderr. The extension reads metadata exclusively from `inputDescription`. FFmpeg stdout is discarded. If an image exceeds the native message budget after accounting for metadata and diagnostics, CoApp returns `EOVERFLOW` with the input description and stderr.
+
 CoApp handles native execution, process lifecycle, direct HTTP transfers and filesystem operations.
 
 ```mermaid
@@ -278,6 +284,8 @@ npm test
 Adjust the executable paths for the selected platform.
 
 These tests exercise real FFmpeg execution, overwrite handling, direct output, recording and graceful Stop.
+
+To test the current source with real FFmpeg, set `MVD_TEST_FFMPEG` alone. The suite builds its temporary native host from source.
 
 #### Linux platform tests
 

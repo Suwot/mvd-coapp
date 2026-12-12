@@ -292,10 +292,7 @@ console.log(path.join(get('--initial'), get('--title') === 'replace' ? 'clip (1)
 const fs = require('fs');
 const http = require('http');
 const [mode, argument] = process.argv.slice(2);
-if (mode === 'output') {
-    const size = Number(argument) * 1024;
-    process.stdout.write('a'.repeat(128 * 1024 - 3) + 'é' + 'm'.repeat(size - 128 * 1024) + 'z');
-} else if (mode === 'flood') {
+if (mode === 'flood') {
     const write = text => process.stderr.write(text);
     write("Input #0, mp4, from 'видео':\\r\\nStream #0:0: Video: h264, 160x90\\n");
     write("Input #1, aac, from 'audio':\\nStream #1:0: Audio: aac\\nStream mapping:\\n");
@@ -309,24 +306,26 @@ if (mode === 'output') {
     write('video:1KiB audio:2KiB subtitle:0KiB other streams:0KiB\\nduration_us:7012345\\n');
     write('x'.repeat(2000000) + '\\nHTTP error 403 Forbidden — конец\\ntotal_size=12');
     if (argument === 'preview') fs.writeFileSync(process.argv.at(-1), 'preview');
-} else if (mode === 'escaped') {
-    process.stdout.write(Buffer.alloc(192 * 1024));
 } else if (mode === 'preview') {
     fs.writeFileSync(process.argv.at(-1), argument);
-    console.log(process.argv.at(-1));
+    fs.writeFileSync(process.argv[4], process.argv.at(-1));
+    process.stdout.write(Buffer.alloc(512 * 1024));
 } else if (mode === 'preview-too-large') {
     fs.writeFileSync(process.argv.at(-1), Buffer.alloc(800 * 1024, 65));
+} else if (mode === 'large-description') {
+    process.stderr.write("Input #0, mov, from '" + 'я'.repeat(32000) + "':\\n");
+    process.stderr.write('Stream #0:0: Video: h264\\n'.repeat(1000));
+    fs.writeFileSync(process.argv.at(-1), Buffer.alloc(760 * 1024));
 } else if (mode === 'delayed') {
     process.on('SIGTERM', () => {
         setTimeout(() => {
             http.get(argument, response => {
-                response.pipe(process.stdout);
+                response.pipe(fs.createWriteStream(process.argv[5]));
                 response.on('end', () => process.exitCode = 0);
             });
             clearInterval(stayAlive);
         }, 150);
     });
-    console.log(process.pid);
     fs.writeFileSync(process.argv[4], String(process.pid));
     const stayAlive = setInterval(() => {}, 1000);
 } else if (['ignore-term', 'wait', 'exit-on-term'].includes(mode)) {
@@ -337,22 +336,6 @@ if (mode === 'output') {
 }
 `, { mode: 0o755 });
         const tool = (args, options = {}) => send({ command: 'runTool', tool: 'ffmpeg', args, ...options });
-        for (const sizeKiB of [128, 192, 256, 513]) {
-            const output = await tool(['output', String(sizeKiB)]);
-            const size = sizeKiB * 1024;
-            const boundary = 128 * 1024;
-            const expected = Buffer.from('a'.repeat(boundary - 3) + 'é' + 'm'.repeat(size - boundary) + 'z');
-            assert.equal(output.stdoutTotalSize, size);
-            assert.equal(output.stdoutTruncated, sizeKiB > 256);
-            const text = sizeKiB > 256
-                ? expected.subarray(0, boundary).toString() + '\n...[truncated ' + (size - 2 * boundary) + ' bytes]...\n' + expected.subarray(-boundary).toString()
-                : expected.toString();
-            assert.ok(output.stdout === text, 'retained output at ' + sizeKiB + ' KiB');
-        }
-        const omitted = await tool(['escaped']);
-        assert.equal(omitted.success, true);
-        assert.equal(omitted.stdoutTotalSize, 192 * 1024);
-        assert.equal(omitted.stdoutTruncated, true);
         const job = { kind: 'preview', output: { format: 'jpeg', temp: true } };
         const progress = [];
         const collect = message => progress.push(message);
@@ -379,30 +362,43 @@ if (mode === 'output') {
         } });
         assert.doesNotMatch(refusal.stderr, /duration_us|already exists/);
         assert.match(refusal.stderr, /total_size=12$/);
+        const firstPathFile = path.join(dir, 'first-preview-path');
+        const secondPathFile = path.join(dir, 'second-preview-path');
         const [first, second] = await Promise.all([
-            tool(['preview', 'first'], { job }),
-            tool(['preview', 'second'], { job })
+            tool(['preview', 'first', firstPathFile], { job }),
+            tool(['preview', 'second', secondPathFile], { job })
         ]);
-        assert.notEqual(first.stdout, second.stdout);
-        assert.equal(path.extname(first.stdout.trim()), '.jpeg');
+        assert.equal('stdout' in first, false);
+        assert.equal('stdout' in second, false);
         assert.ok(first.data.previewUrl.endsWith(Buffer.from('first').toString('base64')));
         assert.ok(second.data.previewUrl.endsWith(Buffer.from('second').toString('base64')));
         assert.equal((await tool(['preview-too-large'], { job })).key, 'EOVERFLOW');
-        for (const preview of [first, second]) {
-            await assert.rejects(fs.access(path.dirname(preview.stdout.trim())), { code: 'ENOENT' });
+        const oversized = await tool(['large-description'], { job: { ...job, enrich: true } });
+        assert.equal(oversized.key, 'EOVERFLOW');
+        assert.match(oversized.inputDescription, /Input #0, mov, from 'я+…я+':/);
+        assert.equal(oversized.inputDescription.split('\n')[0].length, 16 * 1024);
+        assert.match(oversized.inputDescription, /Stream #0:0: Video: h264/);
+        assert.equal(oversized.data, undefined);
+        const previewPaths = await Promise.all([firstPathFile, secondPathFile].map(file => fs.readFile(file, 'utf8')));
+        assert.notEqual(path.dirname(previewPaths[0]), path.dirname(previewPaths[1]));
+        for (const previewPath of previewPaths) {
+            assert.equal(path.extname(previewPath), '.jpeg');
+            await assert.rejects(fs.access(path.dirname(previewPath)), { code: 'ENOENT' });
         }
 
         const delayedPid = path.join(dir, 'delayed.pid');
-        const delayed = await tool(['delayed', 'manifest-token', delayedPid], {
+        const delayedBody = path.join(dir, 'delayed-body');
+        const delayed = await tool(['delayed', 'manifest-token', delayedPid, delayedBody], {
             timeoutMs: 500,
             inlineInputs: [{ token: 'manifest-token', format: 'hls', content: '#EXTM3U fixture' }]
         });
         assert.equal(delayed.key, 'ETIMEDOUT');
-        assert.ok(delayed.stdout.endsWith('#EXTM3U fixture'));
+        assert.equal(await fs.readFile(delayedBody, 'utf8'), '#EXTM3U fixture');
         const diagnostic = await fs.readFile(logPath, 'utf8');
         assert.ok(diagnostic.includes('#EXTM3U fixture'));
         assert.ok(!diagnostic.includes(first.data.previewUrl), 'binary previews stay out of local logs');
-        assert.throws(() => process.kill(Number(delayed.stdout.split('\n')[0]), 0), { code: 'ESRCH' });
+        const exitedPid = Number(await fs.readFile(delayedPid, 'utf8'));
+        assert.throws(() => process.kill(exitedPid, 0), { code: 'ESRCH' });
 
         const stubbornPid = path.join(dir, 'stubborn.pid');
         const stubborn = await tool(['ignore-term', stubbornPid], { timeoutMs: 500 });

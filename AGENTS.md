@@ -22,7 +22,7 @@
 
 - Diagnose the root cause before editing. Trace ownership, execution flow, and resource lifetimes against the current implementation.
 - Prefer minimal, centralized changes over duplicated logic, speculative abstractions, compatibility shims, and unnecessary fallbacks.
-- Preserve existing native-message contracts and backward compatibility between independently released extension and CoApp versions. Verify consuming code before changing message fields, response semantics, or lifecycle guarantees.
+- Maintain one current media execution contract. Verify extension consumers before changing message fields, response semantics, or lifecycle guarantees. Coordinate breaking changes through the extension's minimum CoApp version. The existing update UX rejects outdated native execution, and automatic engine selection can use WASM where applicable. Avoid obsolete media contracts, protocol negotiation, and compatibility branches.
 - Keep filesystem ownership, process termination, cancellation, resource cleanup, and completion reporting consistent across execution paths.
 - CoApp prevents destination conflicts between its own active jobs and respects explicit overwrite authorization. It does not guarantee filesystem ownership against external processes or user actions. Ordinary external filesystem races are accepted.
 - Distinguish requested cancellation, successful completion, execution failure, timeout, and external termination. Do not infer user intent from ambiguous runtime signals.
