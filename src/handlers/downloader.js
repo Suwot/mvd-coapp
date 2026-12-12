@@ -334,18 +334,19 @@ async function startDownload(params, responder) {
             args: [...argsBeforeOutput.filter(arg => arg !== '-y' && arg !== '-n'), replaceExisting ? '-y' : '-n', spawnPath],
             inlineInputs,
             timeoutMs: 0,
-            job: { kind: 'download', id: downloadId },
-            progressCommand: 'download-progress'
-        }, responder, {
+            job: { kind: 'download', id: downloadId, enrich: params.enrich }
+        }, {
+            onProgress: progress => responder.send({ command: 'download-progress', downloadId, ...progress }),
+            refusalMarker: !replaceExisting && "File '" + spawnPath + "' already exists. Exiting.",
             onSpawn: (child) => {
                 entry.child = child;
                 if (entry.stopWaitMs !== undefined) stopFfmpeg(child, entry.stopWaitMs);
             }
         });
 
-        const toolStderr = String(spawnResult.stderr || '');
+        const { stderr, ffmpeg } = spawnResult;
         // The bundled FFmpeg can exit 0 after declining to open an existing destination.
-        const refused = !replaceExisting && spawnResult.success && toolStderr.includes(`File '${spawnPath}' already exists. Exiting.`);
+        const refused = spawnResult.success && spawnResult.refused;
         const after = refused ? null : statIfPresent(spawnPath);
         const untouched = before && after && before.dev === after.dev && before.ino === after.ino
             && before.size === after.size && before.mtimeNs === after.mtimeNs && before.ctimeNs === after.ctimeNs;
@@ -353,7 +354,6 @@ async function startDownload(params, responder) {
         const totalBytes = fileExists ? Number(after.size) : 0;
         const canceled = entry.stopWaitMs !== undefined;
         const key = canceled && spawnResult.key === 'EIO' ? 'USER_CANCELLED' : spawnResult.key;
-        const stderr = toolStderr.split(/\r?\n|\r(?!\n)/).filter(Boolean).slice(-20).join('\n');
 
         const finalResult = {
             command: 'download-finished',
@@ -368,7 +368,7 @@ async function startDownload(params, responder) {
             timeout: !!spawnResult.timeout,
             ...(refused ? { key: 'EEXIST', error: 'FFmpeg refused to overwrite the destination' }
                 : { ...(key ? { key } : {}), ...(spawnResult.error ? { error: spawnResult.error } : {}) }),
-            ...(spawnResult.stdout ? { stdout: spawnResult.stdout } : {}),
+            ffmpeg,
             ...(stderr ? { stderr } : {}),
             ...(Array.isArray(spawnResult.substitutions) && spawnResult.substitutions.length ? { substitutions: spawnResult.substitutions } : {})
         };

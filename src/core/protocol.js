@@ -64,7 +64,7 @@ export class Protocol {
             let payload = requestId ? { ...message, id: requestId } : message;
             if (payload.command !== 'download-progress') {
                 const logPayload = { ...payload };
-                for (const field of ['stdout', 'stderr', 'chunk']) {
+                for (const field of ['stdout', 'stderr', 'inputDescription']) {
                     const value = logPayload[field];
                     if (typeof value === 'string' && value.length > 8192) {
                         logPayload[field] = value.slice(0, 4096) + '\n…[log excerpt]…\n' + value.slice(-4096);
@@ -76,13 +76,10 @@ export class Protocol {
                 logDebug('[Protocol] Sending:', logPayload);
             }
             let body = Buffer.from(JSON.stringify(payload), 'utf8');
-            if (body.length > MAX_NATIVE_RESPONSE_BYTES && (payload.stdout || payload.stderr)) {
-                payload = { ...payload };
-                for (const stream of ['stdout', 'stderr']) {
-                    if (!payload[stream]) continue;
-                    payload[stream] = '[Omitted to fit native messaging response limit]';
-                    payload[stream + 'Truncated'] = true;
-                }
+            for (const stream of ['stdout', 'stderr', 'inputDescription']) {
+                if (body.length <= MAX_NATIVE_RESPONSE_BYTES) break;
+                if (!payload[stream]) continue;
+                payload = { ...payload, [stream]: '', [stream + 'Truncated']: true };
                 body = Buffer.from(JSON.stringify(payload), 'utf8');
             }
             if (body.length > MAX_NATIVE_RESPONSE_BYTES) {

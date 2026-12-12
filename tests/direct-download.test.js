@@ -295,6 +295,20 @@ const [mode, argument] = process.argv.slice(2);
 if (mode === 'output') {
     const size = Number(argument) * 1024;
     process.stdout.write('a'.repeat(128 * 1024 - 3) + 'é' + 'm'.repeat(size - 128 * 1024) + 'z');
+} else if (mode === 'flood') {
+    const write = text => process.stderr.write(text);
+    write("Input #0, mp4, from 'видео':\\r\\nStream #0:0: Video: h264, 160x90\\n");
+    write("Input #1, aac, from 'audio':\\nStream #1:0: Audio: aac\\nStream mapping:\\n");
+    write('Output file does not contain any stream\\n');
+    if (argument === 'refuse') write("File '" + process.argv.at(-1) + "' already exists. Exiting.\\n");
+    write('x'.repeat(1000000) + '\\n');
+    write('out_time_us=5010000\\rtotal_size=987654\\n');
+    write("Opening 'part' for reading\\n".repeat(30000));
+    write("Opening '" + 'x'.repeat(200000) + "' for reading\\n");
+    write('size= 4MiB time=00:00:06.00\\rLsize= 1KiB time=00:00:07.00 bitrate=9.1kbits/s\\n');
+    write('video:1KiB audio:2KiB subtitle:0KiB other streams:0KiB\\nduration_us:7012345\\n');
+    write('x'.repeat(2000000) + '\\nHTTP error 403 Forbidden — конец\\ntotal_size=12');
+    if (argument === 'preview') fs.writeFileSync(process.argv.at(-1), 'preview');
 } else if (mode === 'escaped') {
     process.stdout.write(Buffer.alloc(192 * 1024));
 } else if (mode === 'preview') {
@@ -340,6 +354,31 @@ if (mode === 'output') {
         assert.equal(omitted.stdoutTotalSize, 192 * 1024);
         assert.equal(omitted.stdoutTruncated, true);
         const job = { kind: 'preview', output: { format: 'jpeg', temp: true } };
+        const progress = [];
+        const collect = message => progress.push(message);
+        events.on('download-progress', collect);
+        for (const kind of [{ ...job, enrich: true }, { kind: 'preview', enrich: true }]) {
+            const result = await tool(['flood', kind.output ? 'preview' : 'analysis'], { job: kind });
+            assert.match(result.inputDescription, /видео[\s\S]*Audio: aac/);
+            assert.equal(result.stderrTruncated, true);
+            assert.ok(Buffer.byteLength(result.stderr) <= 32768);
+            assert.match(result.stderr, /HTTP error 403 Forbidden — конец/);
+            if (kind.output) assert.equal(result.data.noVideoStream, true);
+        }
+        assert.equal(progress.length, 0);
+        const refusal = await send({ command: 'download-v2', downloadId: 'flood', enrich: true, saveDir: dir, filename: 'refusal.mp4',
+            argsBeforeOutput: ['flood', 'refuse'] });
+        events.off('download-progress', collect);
+        assert.equal(refusal.key, 'EEXIST');
+        assert.equal(progress.filter(message => message.inputDescription).length, 1);
+        assert.match(progress.find(message => message.inputDescription).inputDescription, /видео[\s\S]*Audio: aac/);
+        assert.ok(progress.every(message => !('chunk' in message) && !('stderr' in message)));
+        assert.deepEqual(progress.at(-1).ffmpeg, { currentSegment: 30001, downloadedBytes: 4194304, currentTime: 7 });
+        assert.deepEqual(refusal.ffmpeg, { ...progress.at(-1).ffmpeg, stats: {
+            finalDuration: 7.012345, bitrateKbps: 9, videoSize: 1024, audioSize: 2048, subtitleSize: 0, otherSize: 0
+        } });
+        assert.doesNotMatch(refusal.stderr, /duration_us|already exists/);
+        assert.match(refusal.stderr, /total_size=12$/);
         const [first, second] = await Promise.all([
             tool(['preview', 'first'], { job }),
             tool(['preview', 'second'], { job })

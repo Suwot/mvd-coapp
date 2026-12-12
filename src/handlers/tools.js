@@ -1,3 +1,4 @@
+import { StringDecoder } from 'string_decoder';
 import { spawn } from 'child_process';
 import http from 'http';
 import fs, { promises as fsp } from 'fs';
@@ -6,13 +7,16 @@ import { logDebug, getFullEnv, CoAppError, checkBinaries } from '../utils/utils'
 import { TEMP_DIR, DEFAULT_TOOL_TIMEOUT, PREVIEW_TOOL_TIMEOUT, MAX_NATIVE_RESPONSE_BYTES } from '../utils/config';
 import { register, terminate } from '../core/processes';
 
+const LINE_LIMIT = 8 * 1024;
 const MAX_HEAD_TAIL = 128 * 1024; // 128KB
 const STDERR_PROGRESS_FLUSH_MS = 500;
 const NO_VIDEO_MARKER = 'Output file does not contain any stream';
 const MAX_PREVIEW_BYTES = Math.floor((MAX_NATIVE_RESPONSE_BYTES - 4096) / 4) * 3;
 const LOOPBACK_HOST = '127.0.0.1';
 
-function createOutputCapture(prefix, limit = MAX_HEAD_TAIL) {
+function createOutputCapture(prefix) {
+    const headLimit = prefix === 'stdout' ? MAX_HEAD_TAIL : 0;
+    const limit = headLimit || 32 * 1024;
     let head;
     let tail;
     let tailOffset = 0;
@@ -20,9 +24,8 @@ function createOutputCapture(prefix, limit = MAX_HEAD_TAIL) {
 
     return {
         append(bytes) {
-            if (!Buffer.isBuffer(bytes)) bytes = Buffer.from(bytes, 'utf8');
             const chunkBytes = bytes.length;
-            if (totalBytes < limit && chunkBytes) {
+            if (totalBytes < headLimit && chunkBytes) {
                 head ||= Buffer.allocUnsafe(limit);
                 bytes = bytes.subarray(bytes.copy(head, totalBytes));
             }
@@ -41,15 +44,141 @@ function createOutputCapture(prefix, limit = MAX_HEAD_TAIL) {
         },
         read() {
             const first = head ? head.subarray(0, totalBytes) : Buffer.alloc(0);
-            const truncated = totalBytes > 2 * limit;
+            const truncated = totalBytes > headLimit + limit;
             let text;
             if (truncated) {
                 const last = Buffer.concat([tail.subarray(tailOffset), tail.subarray(0, tailOffset)]);
-                text = first.toString('utf8') + `\n...[truncated ${totalBytes - 2 * limit} bytes]...\n` + last.toString('utf8');
+                let start = 0;
+                while (start < last.length && (last[start] & 0xc0) === 0x80) start++;
+                text = last.toString('utf8', start);
+                if (head) text = first.toString('utf8') + `\n...[truncated ${totalBytes - 2 * limit} bytes]...\n` + text;
             } else {
-                text = (tail ? Buffer.concat([first, tail.subarray(0, totalBytes - limit)]) : first).toString('utf8');
+                text = (tail ? Buffer.concat([first, tail.subarray(0, totalBytes - headLimit)]) : first).toString('utf8');
             }
             return { [prefix]: text, [prefix + 'Truncated']: truncated, [prefix + 'TotalSize']: totalBytes };
+        }
+    };
+}
+
+function createStderrReader(job, onProgress, refusalMarker) {
+    const decoder = new StringDecoder('utf8');
+    const tail = createOutputCapture('stderr');
+    const progress = onProgress ? { currentTime: 0, downloadedBytes: 0, currentSegment: 0 } : null;
+    const stats = {};
+    let hasDuration = false;
+    let input = job?.enrich ? '' : null;
+    let inputDescription;
+    let partial = '';
+    let markerSuffix = '';
+    let markerFound = false;
+    let timer;
+
+    function observe(line) {
+        let changed = false;
+        const time = line.match(/out_time_us=(\d+)/);
+        if (time) {
+            progress.currentTime = Number(time[1]) / 1e6;
+            changed = true;
+        }
+        const total = line.match(/total_size=(\d+)/);
+        if (total) {
+            progress.downloadedBytes = Math.max(progress.downloadedBytes, Number(total[1]));
+            changed = true;
+        }
+        if (/^(?:frame|L?size)\s*=/.test(line)) {
+            const clock = line.match(/\btime=(\d+):(\d\d):(\d\d(?:\.\d+)?)/);
+            if (clock) {
+                progress.currentTime = Number(clock[1]) * 3600 + Number(clock[2]) * 60 + Number(clock[3]);
+                if (line.includes('Lsize') && !hasDuration) stats.finalDuration = progress.currentTime;
+                changed = true;
+            }
+            const size = line.match(/size=\s*([\d.]+)\s*([kmg]?)(i?)b?/i);
+            if (size && Number.isFinite(Number(size[1]))) {
+                const scale = (size[3] ? 1024 : 1000) ** ' kmg'.indexOf(size[2].toLowerCase());
+                progress.downloadedBytes = Math.max(progress.downloadedBytes, Math.round(Number(size[1]) * scale));
+                changed = true;
+            }
+        }
+        if (/Opening\s+['"][^'"]+['"] for reading/.test(line)) {
+            progress.currentSegment++;
+            changed = true;
+        }
+        const duration = line.match(/\bduration_us:(\d+)/);
+        if (duration) {
+            stats.finalDuration = Number(duration[1]) / 1e6;
+            hasDuration = true;
+        }
+        const bitrate = line.match(/bitrate=\s*([\d.]+)kbits\/s/i);
+        if (bitrate) stats.bitrateKbps = Math.round(Number(bitrate[1]));
+        const sizes = line.match(/video:(\d+)ki?b\s+audio:(\d+)ki?b\s+subtitle:(\d+)ki?b\s+other streams:(\d+)ki?b/i);
+        if (sizes) {
+            stats.videoSize = Number(sizes[1]) * 1024;
+            stats.audioSize = Number(sizes[2]) * 1024;
+            stats.subtitleSize = Number(sizes[3]) * 1024;
+            stats.otherSize = Number(sizes[4]) * 1024;
+        }
+        return changed;
+    }
+
+    function flush() {
+        clearTimeout(timer);
+        timer = null;
+        onProgress({ ffmpeg: { ...progress }, ...(inputDescription ? { inputDescription } : {}) });
+        inputDescription = undefined;
+    }
+
+    function finishInput() {
+        if (input) inputDescription = input;
+        input = null;
+    }
+
+    function accept(line) {
+        if (!line) return;
+        if (input !== null) {
+            if (/^(?:Stream mapping:|Output #\d+,)/.test(line)) finishInput();
+            else if (/^Input #\d+,/.test(line) || (input && /^(?:Duration:|Stream #)/.test(line))) {
+                if (input.length + line.length < 64 * 1024) input += line + '\n';
+                else finishInput();
+            }
+        }
+        if (progress && (observe(line) || inputDescription) && !timer) timer = setTimeout(flush, STDERR_PROGRESS_FLUSH_MS);
+    }
+
+    // Long URLs can span child writes. Keep both the opening and closing markers.
+    function appendFragment(fragment) {
+        partial += fragment;
+        if (partial.length > LINE_LIMIT) partial = partial.slice(0, LINE_LIMIT / 2) + '…' + partial.slice(1 - LINE_LIMIT / 2);
+    }
+
+    return {
+        append(bytes) {
+            tail.append(bytes);
+            const text = decoder.write(bytes);
+            if (!markerFound) {
+                const marker = refusalMarker || NO_VIDEO_MARKER;
+                const combined = markerSuffix + text;
+                markerFound = combined.includes(marker);
+                markerSuffix = combined.slice(1 - marker.length);
+            }
+            if (input === null && !progress) return;
+            let start = 0;
+            for (const match of text.matchAll(/[\r\n]/g)) {
+                appendFragment(text.slice(start, match.index));
+                accept(partial.trim());
+                partial = '';
+                start = match.index + 1;
+            }
+            appendFragment(text.slice(start));
+        },
+        finish() {
+            accept((partial + decoder.end()).trim());
+            finishInput();
+            if (progress && (timer || inputDescription)) flush();
+            return {
+                ...tail.read(),
+                ...(refusalMarker ? { refused: markerFound } : { noVideoStream: markerFound }),
+                ...(progress ? { ffmpeg: { ...progress, stats } } : { inputDescription })
+            };
         }
     };
 }
@@ -185,9 +314,9 @@ async function stageInlineManifestInputs(args, inlineInputs = []) {
 /**
  * Universal Tool Handler
  */
-export async function handleRunTool(params, responder, hooks = {}) {
-    const { tool, args, timeoutMs, job, progressCommand, inlineInputs } = params;
-    const { onSpawn, onStderr } = hooks;
+export async function handleRunTool(params, hooks = {}) {
+    const { tool, args, timeoutMs, job, inlineInputs } = params;
+    const { onSpawn, onProgress, refusalMarker } = hooks;
     
     let previewDir;
     let outputPath;
@@ -210,21 +339,13 @@ export async function handleRunTool(params, responder, hooks = {}) {
         stagedInputs = await stageInlineManifestInputs(finalArgs, inlineInputs);
         const fallbackTimeout = job?.kind === 'preview' ? PREVIEW_TOOL_TIMEOUT : DEFAULT_TOOL_TIMEOUT;
         const effectiveTimeout = typeof timeoutMs === 'number' ? timeoutMs : (job?.kind === 'download' ? 0 : fallbackTimeout);
-        const stdout = createOutputCapture('stdout');
-        const stderr = createOutputCapture('stderr');
-        let progress;
-        let progressTimer;
-        let stderrSuffix = '';
-        let noVideoStream = false;
-        const flushProgress = () => {
-            clearTimeout(progressTimer);
-            progressTimer = null;
-            if (progress) responder.send({ command: progressCommand, downloadId: job?.id, chunk: progress.read().chunk });
-            progress = null;
-        };
+        const stdout = onProgress ? null : createOutputCapture('stdout');
+        const stderr = createStderrReader(job, onProgress, refusalMarker);
 
         logDebug('[Tools] Executing:', { command: toolPath, args: stagedInputs.args, job });
-        const child = spawn(toolPath, stagedInputs.args, { env: getFullEnv() });
+        const child = spawn(toolPath, stagedInputs.args, {
+            env: getFullEnv(), stdio: ['pipe', stdout ? 'pipe' : 'ignore', 'pipe']
+        });
         const result = await new Promise(resolve => {
             let timedOut = false;
             let processingCanceled = false;
@@ -233,19 +354,8 @@ export async function handleRunTool(params, responder, hooks = {}) {
                 if (!child.pid) spawnError = err;
                 logDebug('[Tools] Process error:', err.code, err.message);
             });
-            child.stdout.on('data', bytes => stdout.append(bytes));
-            child.stderr.on('data', bytes => {
-                stderr.append(bytes);
-                const text = stderrSuffix + bytes.toString('utf8');
-                noVideoStream ||= text.includes(NO_VIDEO_MARKER);
-                stderrSuffix = text.slice(1 - NO_VIDEO_MARKER.length);
-                if (onStderr) onStderr(bytes);
-                if (progressCommand) {
-                    progress ||= createOutputCapture('chunk', 32 * 1024);
-                    progress.append(bytes);
-                    if (!progressTimer) progressTimer = setTimeout(flushProgress, STDERR_PROGRESS_FLUSH_MS);
-                }
-            });
+            if (stdout) child.stdout.on('data', stdout.append);
+            child.stderr.on('data', stderr.append);
 
             const timer = effectiveTimeout > 0 ? setTimeout(() => {
                 if (child.exitCode !== null || child.signalCode !== null) return;
@@ -256,9 +366,8 @@ export async function handleRunTool(params, responder, hooks = {}) {
 
             child.once('close', (code, signal) => {
                 clearTimeout(timer);
-                flushProgress();
                 logDebug('[Tools] Process closed:', { tool, job, code, signal });
-                const output = { ...stdout.read(), ...stderr.read() };
+                const output = { ...stdout?.read(), ...stderr.finish() };
                 if (timedOut) {
                     resolve({ success: false, timeout: true, ...output, code: null, signal: signal || 'SIGTERM', key: 'ETIMEDOUT' });
                 } else if (spawnError) {
@@ -279,7 +388,7 @@ export async function handleRunTool(params, responder, hooks = {}) {
             }
             const buffer = await fsp.readFile(outputPath);
             const mime = format === 'png' ? 'image/png' : 'image/jpeg';
-            result.data = { previewUrl: `data:${mime};base64,${buffer.toString('base64')}`, noVideoStream };
+            result.data = { previewUrl: `data:${mime};base64,${buffer.toString('base64')}`, noVideoStream: result.noVideoStream };
             keepPreview = job.output.temp === false;
         }
         return result;
