@@ -12,12 +12,12 @@ export const IS_PKG = typeof process.pkg !== 'undefined';
 // Version resolution (Parity with old src)
 let version = '0.0.0';
 try {
-    // We use require() for package.json because pkg handles it natively for bundling
-    // and it works reliably in transpiled CommonJS environments.
-    const pkg = require('../../package.json');
-    version = pkg.version;
+	// We use require() for package.json because pkg handles it natively for bundling
+	// and it works reliably in transpiled CommonJS environments.
+	const pkg = require('../../package.json');
+	version = pkg.version;
 } catch {
-    // ignore
+	// ignore
 }
 export const APP_VERSION = process.env.APP_VERSION || version;
 
@@ -29,10 +29,10 @@ const rawTempDir = isSnap ? path.join(cacheBase, 'mvdcoapp') : path.join(os.tmpd
 
 let tempDir;
 try {
-    if (!fs.existsSync(rawTempDir)) fs.mkdirSync(rawTempDir, { recursive: true, mode: 0o700 });
-    tempDir = fs.realpathSync(rawTempDir);
+	if (!fs.existsSync(rawTempDir)) fs.mkdirSync(rawTempDir, { recursive: true, mode: 0o700 });
+	tempDir = fs.realpathSync(rawTempDir);
 } catch {
-    tempDir = rawTempDir;
+	tempDir = rawTempDir;
 }
 
 export const TEMP_DIR = tempDir;
@@ -51,32 +51,32 @@ const BIN_DIR = IS_PKG ? path.dirname(process.execPath) : path.dirname(__dirname
 const EXE_EXT = IS_WINDOWS ? '.exe' : '';
 
 export const BINARIES = {
-    ffmpeg: path.join(BIN_DIR, `ffmpeg${EXE_EXT}`),
-    fileui: IS_WINDOWS || IS_MACOS ? path.join(BIN_DIR, `mvd-fileui${EXE_EXT}`) : null,
-    diskspace: path.join(BIN_DIR, `mvd-diskspace${EXE_EXT}`)
+	ffmpeg: path.join(BIN_DIR, `ffmpeg${EXE_EXT}`),
+	fileui: IS_WINDOWS || IS_MACOS ? path.join(BIN_DIR, `mvd-fileui${EXE_EXT}`) : null,
+	diskspace: path.join(BIN_DIR, `mvd-diskspace${EXE_EXT}`)
 };
 
 // 5. Constants
 export const ALLOWED_IDS = [
-    'bkblnddclhmmgjlmbofhakhhbklkcofd',
-    'kjinbaahkmjgkkedfdgpkkelehofieke',
-    'hkakpofpmdphjlkojabkfjapnhjfebdl',
-    'max-video-downloader@rostislav.dev'
+	'bkblnddclhmmgjlmbofhakhhbklkcofd',
+	'kjinbaahkmjgkkedfdgpkkelehofieke',
+	'hkakpofpmdphjlkojabkfjapnhjfebdl',
+	'max-video-downloader@rostislav.dev'
 ];
 
 export const KNOWN_COMMANDS = ['-h', '--help', '-v', '--version', '--info', '-i', '--install', '-u', '--uninstall'];
 
 export const INVALID_FILENAME_CHARS = /[<>:"/\\|?*\x00-\x1F]/g; // eslint-disable-line no-control-regex
 export const WINDOWS_RESERVED_NAMES = new Set([
-    'CON', 'PRN', 'AUX', 'NUL',
-    'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
-    'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9'
+	'CON', 'PRN', 'AUX', 'NUL',
+	'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+	'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9'
 ]);
 
 export const VALIDATION_SCHEMA = {
-    'download-v2': ['downloadId', 'argsBeforeOutput', 'saveDir'],
-    'direct-download': ['downloadId', 'url', 'saveDir', 'filename'],
-    'cancel-download-v2': ['downloadId'],
-    'fileSystem': ['operation'],
-    'runTool': ['tool', 'args']
+	'download-v2': ['downloadId', 'argsBeforeOutput', 'saveDir'],
+	'direct-download': ['downloadId', 'url', 'saveDir', 'filename'],
+	'cancel-download-v2': ['downloadId'],
+	'fileSystem': ['operation'],
+	'runTool': ['tool', 'args']
 };
