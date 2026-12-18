@@ -183,6 +183,8 @@ All native builds also require the `file` utility.
 
 Use `npm ci` for the locked JavaScript build tools. Platform toolchains and installer utilities are external prerequisites. The build checks the selected targets and reports missing executables together before compilation. The Homebrew command in that report covers the missing tools that have a known formula.
 
+`build` and `dist` check that the Docker daemon is reachable before starting any target when the selection includes Linux. Artifact verification can run with Docker stopped.
+
 Windows distribution and verification require a 7-Zip executable that can extract NSIS installers. On macOS, install `7zz` with `brew install sevenzip`. Use `SEVEN_ZIP` to point to a compatible executable with a different name or location.
 
 For Linux targets on macOS, install binutils with `brew install binutils`. The build can locate Homebrew's keg-only `readelf` without adding the binutils directory to `PATH`.

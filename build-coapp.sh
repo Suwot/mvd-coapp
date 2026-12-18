@@ -498,6 +498,10 @@ if [[ ${#missing_tools[@]} -gt 0 || -n "$missing_npm" ]]; then
 	exit 1
 fi
 
+if [[ "$command" != verify && "$checked_systems" == *" linux "* ]]; then
+	docker info >/dev/null || fail "Docker daemon is unavailable for $command ${selection:-${selected[0]}}. Start Docker or restore the daemon connection, then rerun."
+fi
+
 log_info "CoApp $VERSION | $command ${selection:-${selected[0]}}"
 
 if [[ "$command" == dist && "$selection" == all ]]; then
