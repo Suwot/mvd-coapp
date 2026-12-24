@@ -21,12 +21,13 @@ int main(int argc, const char *argv[]) {
         if (!pickFolder && ![mode isEqualToString:@"save-file"]) return 2;
 
         NSApplication *app = NSApplication.sharedApplication;
-        // Chrome starts CoApp in the background. The picker needs an activatable UI process.
-        if (![app setActivationPolicy:NSApplicationActivationPolicyAccessory]) {
-            fputs("Could not set file picker activation policy\n", stderr);
+        // Chrome starts CoApp in the background. Use the actual policy after AppKit launches.
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        [app finishLaunching];
+        if (app.activationPolicy == NSApplicationActivationPolicyProhibited) {
+            fputs("File picker activation policy prohibits windows\n", stderr);
             return 2;
         }
-        [app finishLaunching];
 
         NSSavePanel *panel;
         if (pickFolder) {

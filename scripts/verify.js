@@ -57,33 +57,31 @@ function above(actual, baseline) {
 }
 
 function checkMacLoads(loads, target, kind) {
-	const minimum = loads.match(/^\s+(?:minos|version) (\d+(?:\.\d+)+)$/m)?.[1];
+	const build = loads.match(/cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (\S+)\s+minos (\d+(?:\.\d+)+)/);
+	const legacy = loads.match(/cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\d+(?:\.\d+)+)/);
+	requireCheck(build ? /^(?:1|macos)$/i.test(build[1]) : legacy, 'Missing macOS Mach-O deployment metadata');
+	const minimum = build?.[2] ?? legacy[1];
 	const baseline = kind === 'helper' ? target.helpers : target.baseline;
-	requireCheck(minimum && !above(minimum, baseline), 'Mach-O deployment target ' + minimum + ' exceeds ' + baseline);
-	const warnings = [];
+	requireCheck(!above(minimum, baseline), 'Mach-O deployment target ' + minimum + ' exceeds ' + baseline);
 	for (const [, command, library] of loads.matchAll(/cmd (LC_\w*DYLIB)\s+cmdsize \d+\s+name (.*?) \(offset/g)) {
 		if (command === 'LC_ID_DYLIB') continue;
 		if (/^(?:@rpath|\/usr\/lib\/swift)\/libswift\w+\.dylib$/.test(library)) {
 			requireCheck(!library.startsWith('@rpath/') || /^\s+path \/usr\/lib\/swift \(offset/m.test(loads), 'Missing system Swift rpath');
-			if (command !== 'LC_LOAD_WEAK_DYLIB' && above('10.14.4', baseline)) {
-				const known = target.name === 'mac10-x64' && kind === 'ffmpeg' && library.endsWith('/libswiftCoreMedia.dylib');
-				requireCheck(known, 'Required Swift runtime library ' + library + ' is unavailable on stock macOS ' + baseline);
-				warnings.push('mac10-x64 FFmpeg requires ' + library + '. Stock macOS 10.10 compatibility is unverified.');
-			}
+			requireCheck(command === 'LC_LOAD_WEAK_DYLIB' || !above('10.14.4', baseline),
+				'Required Swift runtime library ' + library + ' is unavailable on stock macOS ' + baseline);
 		} else {
 			requireCheck(/^\/(usr\/lib\/|System\/Library\/Frameworks\/)/.test(library), 'Unbundled Mach-O dependency: ' + library);
 		}
 	}
-	return warnings;
 }
 
-function checkLinux(file, target) {
-	const output = run(process.env.READELF || 'readelf', ['-l', '-d', '-V', file]);
+function checkLinux(output, target) {
 	const interpreter = output.match(/Requesting program interpreter: ([^\]]+)/)?.[1];
 	const loaders = { arm64: '/lib/ld-linux-aarch64.so.1', x64: '/lib64/ld-linux-x86-64.so.2' };
 	const systemLibrary = /^(?:lib(?:c|dl|gcc_s|m|pthread|rt|stdc\+\+|util)\.so\.\d+|ld-linux[-\w]+\.so\.\d+)$/;
-	requireCheck(!interpreter || interpreter === loaders[target.arch], 'Unsupported ELF interpreter: ' + interpreter);
-	for (const [, library] of output.matchAll(/Shared library: \[([^\]]+)\]/g)) {
+	const libraries = [...output.matchAll(/Shared library: \[([^\]]+)\]/g)];
+	requireCheck(interpreter === loaders[target.arch] || (!interpreter && !libraries.length), 'Unsupported ELF interpreter: ' + interpreter);
+	for (const [, library] of libraries) {
 		requireCheck(systemLibrary.test(library), 'Unbundled ELF dependency: ' + library);
 	}
 	const cpp = target.arch === 'x64' ? ['3.4.19', '1.3.7'] : ['3.4.25', '1.3.11'];
@@ -107,27 +105,28 @@ function checkPEVersion(bytes) {
 	throw new Error('PE file and product versions must match ' + version);
 }
 
-function checkWindows(file, target, kind, bytes) {
-	const output = run(process.env.LLVM_READOBJ || 'llvm-readobj', ['--file-headers', '--coff-imports', file]);
+function checkWindows(output, target, kind) {
 	const major = output.match(/MajorSubsystemVersion: (\d+)/)?.[1];
 	const minor = output.match(/MinorSubsystemVersion: (\d+)/)?.[1];
 	const baseline = kind === 'helper' ? target.helpers : target.baseline;
 	requireCheck(major && minor && !above(major + '.' + minor, baseline), 'PE subsystem exceeds Windows ' + baseline);
-	const systemDll = /^(?:(?:advapi32|avicap32|bcrypt|crypt32|dbghelp|gdi32|iphlpapi|kernel32|msvcrt|ole32|oleaut32|psapi|shell32|shlwapi|user32|userenv|winmm|ws2_32)\.dll|api-ms-win-crt-[\w-]+\.dll)$/i;
-	if (kind !== 'installer') {
-		for (const [, dll] of output.matchAll(/^\s+Name: (\S+\.dll)$/gim)) {
+	const systemDll = /^(?:advapi32|avicap32|bcrypt|comctl32|comdlg32|crypt32|dbghelp|gdi32|iphlpapi|kernel32|msvcrt|ole32|oleaut32|psapi|shell32|shlwapi|user32|userenv|winmm|ws2_32)\.dll$/i;
+	const ucrt = /^(?:ucrtbase|api-ms-win-crt-[\w-]+)\.dll$/i;
+	for (const [, dll] of output.matchAll(/^\s+Name: (\S+\.dll)$/gim)) {
+		if (ucrt.test(dll)) {
+			requireCheck(!above('10.0', baseline), 'PE depends on ' + dll + ', which is not part of stock Windows ' + baseline);
+		} else {
 			requireCheck(systemDll.test(dll), 'Unbundled PE dependency: ' + dll);
 		}
-		if (baseline === '6.1') {
-			requireCheck(!/^\s+Symbol: (?:GetSystemTimePreciseAsFileTime|GetOverlappedResultEx|CreateFile2|GetTempPath2)\b/m.test(output), 'PE directly imports an API unavailable on Windows 7');
-		}
+	}
+	if (baseline === '6.1') {
+		requireCheck(!/^\s+Symbol: (?:GetSystemTimePreciseAsFileTime|GetOverlappedResultEx|CreateFile2|GetTempPath2)\b/m.test(output), 'PE directly imports an API unavailable on Windows 7');
 	}
 	if (kind === 'helper') {
 		for (const flag of ['DYNAMIC_BASE', 'NX_COMPAT', 'HIGH_ENTROPY_VA']) {
 			requireCheck(output.includes('IMAGE_DLL_CHARACTERISTICS_' + flag), 'Missing PE mitigation: ' + flag);
 		}
 	}
-	if (kind === 'helper' || kind === 'installer') checkPEVersion(bytes);
 }
 
 function expectedFFmpeg() {
@@ -148,19 +147,19 @@ function executable(target, kind, file) {
 		const expected = {
 			mac: arm ? /^Mach-O 64-bit executable arm64\b/ : /^Mach-O 64-bit executable x86_64\b/,
 			linux: arm ? /^ELF 64-bit.*\bexecutable\b.*\b(?:aarch64|ARM aarch64)\b/ : /^ELF 64-bit.*\bexecutable\b.*\bx86-64\b/,
-			win: kind === 'installer' ? /^PE32 executable.*\b(?:Intel 80386|i386|x86)\b/ :
-				arm ? /^PE32\+.*\bexecutable\b.*\b(?:Aarch64|ARM64)\b/i : /^PE32\+.*\bexecutable\b.*\b(?:x86-64|x86_64)\b/
+			win: kind === 'installer-plugin' ? /^PE32 executable \(DLL\).*\b(?:Intel 80386|i386|x86)\b/ :
+				kind === 'installer' ? /^PE32 executable.*\b(?:Intel 80386|i386|x86)\b/ :
+					arm ? /^PE32\+.*\bexecutable\b.*\b(?:Aarch64|ARM64)\b/i : /^PE32\+.*\bexecutable\b.*\b(?:x86-64|x86_64)\b/
 		}[target.os];
 		requireCheck(expected.test(format), 'Wrong executable architecture or format: ' + format.trim());
 		const bytes = target.os === 'win' || kind !== 'helper' ? fs.readFileSync(file) : null;
 		if (target.os === 'mac') {
-			for (const warning of checkMacLoads(run('otool', ['-l', file]), target, kind)) {
-				statusLine(process.stderr, 33, 'WARNING: ' + warning);
-			}
+			checkMacLoads(run('otool', ['-l', file]), target, kind);
 		} else if (target.os === 'linux') {
-			checkLinux(file, target);
+			checkLinux(run(process.env.READELF || 'readelf', ['-l', '-d', '-V', file]), target);
 		} else {
-			checkWindows(file, target, kind, bytes);
+			checkWindows(run(process.env.LLVM_READOBJ || 'llvm-readobj', ['--file-headers', '--coff-imports', file]), target, kind);
+			if (kind === 'helper' || kind === 'installer') checkPEVersion(bytes);
 		}
 		if (kind === 'ffmpeg') {
 			const versions = new Set(bytes.toString('latin1').match(/\bn\d+(?:\.\d+)+-max-video-downloader-\d+(?:\.\d+)+\b/g));
@@ -192,6 +191,7 @@ async function distribution(target, dir, staged) {
 		let bin = temp;
 		const ext = target.os === 'win' ? '.exe' : '';
 		const names = ['mvdcoapp', 'ffmpeg', 'mvd-diskspace'];
+		const plugins = [];
 		if (target.os !== 'linux') names.push('mvd-fileui');
 		if (target.os === 'mac') {
 			run('hdiutil', ['verify', file], true);
@@ -208,15 +208,16 @@ async function distribution(target, dir, staged) {
 		} else if (target.os === 'win') {
 			executable(target, 'installer', file);
 			const zip = process.env.SEVEN_ZIP || '7zz';
-			// NSIS embeds installer plugins as well as the application. Inspect the listing and
-			// extract the payload, leaving plugins and wizard assets in the archive.
+			// Extract the executable payload and NSIS plugins, leaving wizard assets in the archive.
 			const entries = [...run(zip, ['l', '-slt', file]).matchAll(/^Path = (.*)$/gm)].slice(1).map(match => match[1].trim());
+			const pluginEntries = entries.filter(name => /^\$PLUGINSDIR[/\\][\w.-]+\.dll$/i.test(name));
+			for (const entry of pluginEntries) plugins.push(entry.split(/[/\\]/).pop());
 			const payload = entries.filter(name => !name.startsWith('$PLUGINSDIR/') && !name.startsWith('$PLUGINSDIR\\'));
 			// Some 7-Zip versions also expose the WriteUninstaller entry.
 			const uninstaller = payload.indexOf('uninstall.exe');
 			if (uninstaller !== -1) payload.splice(uninstaller, 1);
 			requireCheck(payload.sort().join('\n') === names.map(name => name + ext).sort().join('\n'), 'Unexpected NSIS payload');
-			run(zip, ['x', '-y', '-o' + temp, file, ...names.map(name => name + ext)], true);
+			run(zip, ['e', '-y', '-o' + temp, file, ...names.map(name => name + ext), ...pluginEntries], true);
 		} else {
 			const tarNames = ['README.md', 'LICENSE.txt', 'VERSION'];
 			const entries = run('tar', ['-tf', file]).trim().split('\n').filter(name => name !== 'mvdcoapp/');
@@ -229,7 +230,8 @@ async function distribution(target, dir, staged) {
 			exactFiles(bin, [...names, ...tarNames]);
 			requireCheck(fs.readFileSync(path.join(bin, 'VERSION'), 'utf8').trim() === version, 'Linux package version mismatch');
 		}
-		if (target.os !== 'linux') exactFiles(bin, names.map(name => name + ext));
+		if (target.os !== 'linux') exactFiles(bin, [...names.map(name => name + ext), ...plugins]);
+		for (const plugin of plugins) executable(target, 'installer-plugin', path.join(bin, plugin));
 		for (const name of names) {
 			const filename = name + ext;
 			const extracted = path.join(bin, filename);
@@ -347,7 +349,7 @@ async function main([command, name, file, extra]) {
 	}
 }
 
-module.exports = { targetInfo, checkMacLoads, releaseDigest, releaseFiles };
+module.exports = { targetInfo, checkMacLoads, checkWindows, checkLinux, releaseDigest, releaseFiles };
 
 if (require.main === module) {
 	main(process.argv.slice(2)).catch(error => {

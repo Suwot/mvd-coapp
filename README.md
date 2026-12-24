@@ -44,13 +44,11 @@ Prebuilt packages include everything required for native media processing. No se
 | **macOS** – Intel Legacy | macOS 10.10 target¹ | [DMG](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-mac10-x64.dmg) |
 | **Windows** – x64 | Windows 10+ | [EXE](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-x64.exe) |
 | **Windows** – ARM64 | Windows 10+ | [EXE](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win-arm64.exe) |
-| **Windows** – Legacy x64 | Windows 7 SP1 + UCRT² | [EXE](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win7-x64.exe) |
+| **Windows** – Legacy x64 | Windows 7 SP1 target¹ | [EXE](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-win7-x64.exe) |
 | **Linux** – x64 | glibc 2.17+ | [TAR.GZ](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-linux-x64.tar.gz) |
 | **Linux** – ARM64 | glibc 2.28+ | [TAR.GZ](https://github.com/Suwot/mvd-coapp/releases/latest/download/mvdcoapp-linux-arm64.tar.gz) |
 
-¹ The legacy Intel package targets macOS 10.10, but the bundled FFmpeg requires the Swift CoreMedia runtime. Compatibility with a stock macOS 10.10 installation remains unverified.
-
-² Windows 7 SP1 requires the [Universal C Runtime update](https://support.microsoft.com/en-us/help/2999226).
+¹ The compatibility baselines are build targets. The v1.15.0 installers still use a Swift CoreMedia dependency on legacy Intel macOS and require the Universal CRT update on Windows 7 SP1.
 
 ### macOS
 
@@ -176,7 +174,7 @@ The full cross-platform build environment is based on macOS with the required cr
 | Platform | Build and verification tools | Distribution tools |
 | :--- | :--- | :--- |
 | macOS | Xcode Command Line Tools, `otool` | `create-dmg`, `hdiutil`, `plutil`, `codesign` |
-| Windows | LLVM-MinGW/UCRT, `llvm-readobj` | NSIS (`makensis`) with UAC plugin, `7zz` |
+| Windows | LLVM-MinGW, `llvm-readobj` | NSIS (`makensis`) with UAC plugin, `7zz` |
 | Linux | Docker, GNU `readelf` | `tar` |
 
 All native builds also require the `file` utility.
@@ -197,6 +195,7 @@ On macOS 27, `create-dmg` can emit deprecation warnings from its `hdiutil` calls
 | Environment variable | Description |
 | :--- | :--- |
 | `LLVM_MINGW_ROOT` | LLVM-MinGW installation directory. Default: `/opt/llvm-mingw`. |
+| `MACOS_SDK` | SDK name for `xcrun` when compiling macOS helpers. Default: `macosx`. The deployment floor comes from the target configuration. |
 | `LLVM_READOBJ` | Override the Windows binary inspection executable. |
 | `READELF` | Override the ELF inspection executable, e.g. `greadelf` on macOS. |
 | `SEVEN_ZIP` | Override the NSIS extraction executable. |
@@ -206,6 +205,8 @@ Linux helper compilation uses the repository's Docker recipes based on Oracle Li
 Linux packages use the inherited D-Bus session address. The packager may warn about the unbundled `x11` module referenced by dbus-next's unused discovery path.
 
 Shared Intel macOS and Windows x64 helpers are compiled against the oldest compatibility baseline required by their consumers.
+
+The Windows x64 helpers link to the OS-provided MSVCRT, using LLVM-MinGW's `msvcrt-os` import library. Windows ARM64 can use UCRT. The Intel macOS helpers target 10.10 and Apple Silicon helpers target 11. The AppKit picker guards newer API calls against the deployment floor.
 
 Helper caches are invalidated automatically when relevant source files, toolchains, compiler flags, compatibility baselines or embedded Windows versions change.
 
@@ -234,7 +235,7 @@ The `build`, `dist` and `verify` commands accept any of the following targets, o
 | `mac10-x64` | 12.22.11 | macOS 10.10 target |
 | `win-arm64` | 18.5.0 | Windows 10 |
 | `win-x64` | 18.5.0 | Windows 10 |
-| `win7-x64` | 12.22.11 | Windows 7 SP1 + UCRT |
+| `win7-x64` | 12.22.11 | Windows 7 SP1 |
 | `linux-arm64` | 18.5.0 | glibc 2.28 |
 | `linux-x64` | 18.5.0 | glibc 2.17 |
 
@@ -260,7 +261,7 @@ A native messaging handshake with the exact packaged build target, disk-space qu
 
 Static inspection and runtime execution are reported separately. Static checks do not establish runtime compatibility with every supported operating system.
 
-The known legacy Intel macOS Swift dependency is reported as a warning rather than a build failure.
+Required Swift libraries fail verification for macOS 10.10, and UCRT imports fail verification for Windows 7. Verification covers supplied FFmpeg, the packaged host and helpers, and the Windows installer executable and plugins. Rebuild a rejected FFmpeg input in the FFmpeg builder for the target before packaging it.
 
 ### Testing
 

@@ -10,6 +10,7 @@ DIST_DIR="$ROOT_DIR/dist"
 RESOURCES_DIR="$ROOT_DIR/resources"
 TOOLS_DIR="$ROOT_DIR/tools"
 LLVM_MINGW_ROOT=${LLVM_MINGW_ROOT:-/opt/llvm-mingw}
+MACOS_SDK=${MACOS_SDK:-macosx}
 
 log_info() { printf '%s\n' "$*"; }
 status_line() {
@@ -108,10 +109,14 @@ build_helper() {
 	[[ "$system" == mac ]] || flags+=(-Wl,--gc-sections -Wl,--as-needed)
 	if [[ "$system" == win ]]; then
 		resource_template=$(declare -f write_windows_resource)
-		flags+=(-static-libgcc -static-libstdc++ -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va
+		flags+=(-static -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va
 			-Wl,--major-subsystem-version,6,--minor-subsystem-version,0)
+		if [[ "$helper_baseline" == 6.1 ]]; then
+			# Select the matching mingw-w64 headers and the OS CRT in the Clang driver.
+			flags+=(-D__MSVCRT_VERSION__=0x700 -lmsvcrt-os)
+		fi
 		if [[ "$helper" == mvd-diskspace ]]; then
-			flags+=(-municode -static)
+			flags+=(-municode)
 			description="Disk Space"
 		else
 			flags+=(-fno-exceptions -fno-rtti -lole32 -luuid -lshell32 -lshlwapi)
@@ -122,7 +127,7 @@ build_helper() {
 		if [[ "$helper" == mvd-diskspace ]]; then
 			flags+=(-nostdinc++ -nostdlib++)
 		else
-			flags=(-O2 -framework AppKit "${flags[@]:3}")
+			flags+=(-framework AppKit -Werror=unguarded-availability)
 		fi
 	else
 		flags+=(-std=c++11)
@@ -148,7 +153,7 @@ build_helper() {
 		elif [[ "$system" == mac ]]; then
 			local compiler=clang++
 			[[ "$helper" == mvd-diskspace ]] || compiler=clang
-			xcrun "$compiler" "$source" "${flags[@]}" -o "$output"
+			xcrun --sdk "$MACOS_SDK" "$compiler" "$source" "${flags[@]}" -o "$output"
 		else
 			docker run --rm --platform "$docker_platform" --user "$(id -u):$(id -g)" \
 				-v "$(dirname "$source"):/source:ro" -v "$work:/out" "$linux_image" \
@@ -179,8 +184,8 @@ build_binary() {
 	mac)
 		tool_arch=$arch
 		[[ "$arch" != x64 ]] || tool_arch=x86_64
-		mac_sdk=$(xcrun --sdk macosx --show-sdk-path)
-		toolchain="$(xcrun clang++ --version) $(xcrun --sdk macosx --show-sdk-version) $mac_sdk"
+		mac_sdk=$(xcrun --sdk "$MACOS_SDK" --show-sdk-path)
+		toolchain="$(xcrun --sdk "$MACOS_SDK" clang++ --version) $(xcrun --sdk "$MACOS_SDK" --show-sdk-version) $mac_sdk"
 		opts+=(--external:dbus-next)
 		;;
 	win)
