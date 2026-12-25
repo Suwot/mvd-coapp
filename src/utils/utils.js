@@ -1,10 +1,11 @@
+/* global COAPP_BINARY_METADATA */
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { execFile } from 'child_process';
 import { 
 	TEMP_DIR, LOG_FILE, BINARIES, IS_WINDOWS, LOG_MAX_SIZE, LOG_KEEP_SIZE,
-	INVALID_FILENAME_CHARS, WINDOWS_RESERVED_NAMES, APP_VERSION 
+	INVALID_FILENAME_CHARS, WINDOWS_RESERVED_NAMES, APP_VERSION, isSnap, tempDirError
 } from './config';
 
 export { TEMP_DIR, LOG_FILE };
@@ -20,9 +21,9 @@ export function logDebug(...args) {
 		const { O_CREAT, O_APPEND, O_RDWR, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
 		fd = fs.openSync(LOG_FILE, O_CREAT | O_APPEND | O_RDWR | (IS_WINDOWS ? 0 : O_NOFOLLOW | O_NONBLOCK), 0o600);
 		const stats = fs.fstatSync(fd);
-		if (!stats.isFile()) return;
+		if (!stats.isFile()) return { code: 'LOG_NOT_FILE' };
 		if (!IS_WINDOWS) {
-			if (stats.uid !== process.getuid() || stats.nlink !== 1) return;
+			if (stats.uid !== process.getuid() || stats.nlink !== 1) return { code: 'LOG_UNSAFE_OWNER_OR_LINKS' };
 			if ((stats.mode & 0o777) !== 0o600) fs.fchmodSync(fd, 0o600);
 		}
 
@@ -49,7 +50,7 @@ export function logDebug(...args) {
 		}).join(' ');
 
 		fs.appendFileSync(fd, `${new Date().toISOString()} - ${message}\n`);
-	} catch { /* ignore */ } finally {
+	} catch (error) { return systemError(error); } finally {
 		try { if (fd !== undefined) fs.closeSync(fd); } catch { /* ignore */ }
 	}
 }
@@ -69,39 +70,45 @@ export function reportLogStatus(responder) {
 	} catch { /* ignore */ }
 }
 
-/**
- * Check if required binaries are present.
- * If name is provided, returns the path or throws CoAppError.
- * If no name is provided, returns a status object for required platform-specific binaries.
- */
-export function checkBinaries(name) {
-	if (name) {
-		const binaryPath = BINARIES[name];
-		if (binaryPath && fs.existsSync(binaryPath)) return binaryPath;
-		throw new CoAppError(`${name} not found, please reinstall`, 'binaryNotFound', [name]);
-	}
-
-	const missing = Object.keys(BINARIES).filter(k => BINARIES[k] && !fs.existsSync(BINARIES[k]));
-	if (missing.length > 0) {
-		const namesStr = missing.join(', ');
-		return {
-			success: false,
-			error: `${namesStr} not found, please reinstall`,
-			key: 'binaryNotFound',
-			substitutions: [namesStr]
-		};
-	}
-	return { success: true };
+// Keep OS error properties that Error serialization omits. Messages can include request data.
+export function systemError(error) {
+	return { code: error.code || error.key, errno: error.errno, syscall: error.syscall };
 }
 
-/**
- * Get unified connection and system information
- */
-export function getConnectionInfo() {
+export function checkBinaries(name) {
+	const binaryPath = BINARIES[name];
+	try {
+		fs.statSync(binaryPath);
+		return binaryPath;
+	} catch (error) {
+		throw Object.assign(new CoAppError(`${name} not found, please reinstall`, 'binaryNotFound', [name]),
+			systemError(error), { nativeCode: error.code });
+	}
+}
+
+export function getConnectionInfo(startupLogError) {
 	let logFileSize = 0;
 	try {
-		if (fs.existsSync(LOG_FILE)) logFileSize = fs.statSync(LOG_FILE).size;
-	} catch { /* ignore */ }
+		logFileSize = fs.statSync(LOG_FILE).size;
+	} catch { /* startup logging already records an error when available */ }
+
+	// The package inventory describes shipped files. The stat describes the configured path today.
+	const packaged = typeof COAPP_BINARY_METADATA === 'undefined' ? {} : COAPP_BINARY_METADATA;
+	const binaries = {};
+	for (const [component, binaryPath] of Object.entries(BINARIES)) {
+		if (!binaryPath) continue;
+		const binary = binaries[component] = { path: binaryPath, packaged: packaged[component] };
+		try {
+			const stat = fs.statSync(binaryPath);
+			binary.present = true;
+			binary.isFile = stat.isFile();
+			binary.size = stat.size;
+			if (!IS_WINDOWS) binary.hasExecuteBits = Boolean(stat.mode & 0o111);
+		} catch (error) {
+			binary.present = error.code === 'ENOENT' || error.code === 'ENOTDIR' ? false : undefined;
+			binary.error = systemError(error);
+		}
+	}
 
 	return {
 		command: 'validateConnection',
@@ -110,18 +117,33 @@ export function getConnectionInfo() {
 		version: APP_VERSION,
 		buildTarget: process.env.MVD_COAPP_BUILD_TARGET,
 		location: process.execPath,
-		ffmpegVersion: 'n8.0.1-1.9.5',
+		ffmpegVersion: packaged.ffmpeg?.version,
 		nodeVersion: process.version,
 		arch: process.arch,
 		platform: process.platform,
 		osRelease: os.release(),
-		osVersion: typeof os.version === 'function' ? os.version() : os.release(), // type check for older node support
+		osVersion: typeof os.version === 'function' ? os.version() : os.release(),
 		pid: process.pid,
 		lastValidation: Date.now(),
 		logsFolder: TEMP_DIR,
 		logFile: LOG_FILE,
 		logFileSize,
-		capabilities: ['download-v2', 'direct-download', 'cancel-download-v2', 'fileSystem', 'kill-processing', 'runTool', 'get-disk-space']
+		capabilities: ['download-v2', 'direct-download', 'cancel-download-v2', 'fileSystem', 'kill-processing', 'runTool', 'get-disk-space'],
+		diagnostics: {
+			binaries,
+			tempDirectory: tempDirError ? systemError(tempDirError) : undefined,
+			startupLog: startupLogError,
+			environment: {
+				snap: isSnap,
+				flatpak: Boolean(process.env.FLATPAK_ID),
+				...(process.platform === 'linux' ? {
+					x11: Boolean(process.env.DISPLAY),
+					wayland: Boolean(process.env.WAYLAND_DISPLAY),
+					sessionBus: Boolean(process.env.DBUS_SESSION_BUS_ADDRESS)
+				} : {}),
+				customTrust: Boolean(process.env.SSL_CERT_FILE || process.env.SSL_CERT_DIR || process.env.NODE_EXTRA_CA_CERTS)
+			}
+		}
 	};
 }
 
@@ -129,7 +151,7 @@ export function getConnectionInfo() {
  * High-priority startup event - records entry arguments
  */
 export function logStartup() {
-	logDebug(`[BOOT] PID: ${process.pid} | platform: ${process.platform} | argv: ${JSON.stringify(process.argv)}`);
+	return logDebug(`[BOOT] PID: ${process.pid} | platform: ${process.platform} | argv: ${JSON.stringify(process.argv)}`);
 }
 
 /**
@@ -168,29 +190,51 @@ export function normalizeForFsWindows(filePath) {
 /**
  * Get free disk space for a specific path using native helper
  */
-export async function getFreeDiskSpace(targetPath) {
+export async function getFreeDiskSpace(targetPath, operation) {
+	const diagnostic = { component: 'diskspace', operation, executable: BINARIES.diskspace, stage: 'binary' };
+	let freeDiskSpace = null;
 	try {
 		const diskspacePath = checkBinaries('diskspace');
+		diagnostic.stage = 'resolve-directory';
 		let directory = path.resolve(targetPath);
 		for (;;) {
 			try {
 				if ((await fs.promises.stat(normalizeForFsWindows(directory))).isDirectory()) break;
 			} catch (error) {
-				if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') return null;
+				if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+				if (path.dirname(directory) === directory) throw error;
 			}
 			const parent = path.dirname(directory);
-			if (parent === directory) return null;
+			if (parent === directory) throw new CoAppError('No existing directory', 'ENOTDIR');
 			directory = parent;
 		}
-		return await new Promise(resolve => {
-			execFile(diskspacePath, [normalizeForFsWindows(directory)], { timeout: 5000 }, (err, stdout) => {
+		diagnostic.stage = 'process';
+		freeDiskSpace = await new Promise(resolve => {
+			execFile(diskspacePath, [normalizeForFsWindows(directory)], { timeout: 5000 }, (err, stdout, stderr) => {
 				const match = !err && stdout?.match(/FREE_BYTES=(\d+)/);
+				if (!match) {
+					const timedOut = err?.killed && err.code == null;
+					logDebug('[Disk space] Helper failed:', { directory, error: err?.message, stderr });
+					Object.assign(diagnostic, err ? {
+						...systemError(err),
+						code: timedOut ? 'ETIMEDOUT' : typeof err.code === 'string' ? err.code : undefined,
+						stage: err.syscall ? 'spawn' : 'process',
+						exitCode: typeof err.code === 'number' ? err.code : undefined,
+						signal: err.signal,
+						outcome: timedOut ? 'timeout' : 'failure',
+						stderr: stderr?.slice(-2048)
+					} : { stage: 'read-result', code: 'INVALID_RESPONSE' });
+				}
 				resolve(match ? Number(match[1]) : null);
 			});
 		});
-	} catch {
-		return null;
+	} catch (error) {
+		logDebug('[Disk space] Query failed:', error.message);
+		Object.assign(diagnostic, systemError(error));
 	}
+	diagnostic.outcome ||= freeDiskSpace === null ? 'failure' : 'success';
+	diagnostic.timestamp = Date.now();
+	return { freeDiskSpace, diagnostic };
 }
 
 /**

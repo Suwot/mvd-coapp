@@ -1,6 +1,6 @@
 import os from 'os';
 import { IDLE_TIMEOUT, VALIDATION_SCHEMA } from '../utils/config';
-import { logDebug, reportLogStatus, checkBinaries, getFreeDiskSpace, getConnectionInfo, CoAppError } from '../utils/utils';
+import { logDebug, reportLogStatus, getFreeDiskSpace, getConnectionInfo, CoAppError } from '../utils/utils';
 import { cancelDirectDownloads, handleDownload } from '../handlers/downloader';
 import { handleFileSystem } from '../handlers/filesystem';
 import { handleRunTool } from '../handlers/tools';
@@ -15,8 +15,7 @@ const HANDLERS = {
 	'fileSystem': handleFileSystem,
 	'runTool': handleRunTool,
 	'get-disk-space': async (req) => {
-		const free = await getFreeDiskSpace(req.path || os.homedir());
-		return { success: true, freeDiskSpace: free };
+		return { success: true, ...await getFreeDiskSpace(req.path || os.homedir(), 'get-disk-space') };
 	},
 	'kill-processing': async () => { 
 		const killedCount = clearProcessing('manual');
@@ -106,7 +105,8 @@ async function routeRequest(request, protocol) {
 			success: false, 
 			error: err.message, 
 			key,
-			substitutions: err.substitutions || []
+			substitutions: err.substitutions || [],
+			diagnostic: err.diagnostic
 		}, request.id);
 	} finally {
 		activeHandlers--;
@@ -114,7 +114,7 @@ async function routeRequest(request, protocol) {
 	}
 }
 
-export function initializeMessaging() {
+export function initializeMessaging(startupLogError) {
 	const protocol = new Protocol(
 		(message) => routeRequest(message, protocol),
 		() => requestShutdown('pipe_closed')
@@ -126,10 +126,14 @@ export function initializeMessaging() {
 	setProcessCountCallback(settleWhenIdle);
 	settleWhenIdle();
 
-	// Initial handshake info
-	protocol.send(getConnectionInfo());
+	const connection = getConnectionInfo(startupLogError);
+	protocol.send(connection);
 
-	// Non-blocking binary check
-	const status = checkBinaries();
-	if (!status.success) protocol.send({ command: 'binary-status', ...status });
+	const missing = Object.entries(connection.diagnostics.binaries)
+		.filter(([, binary]) => !binary.present).map(([name]) => name);
+	if (missing.length) {
+		const names = missing.join(', ');
+		protocol.send({ command: 'binary-status', success: false, key: 'binaryNotFound',
+			error: `${names} not found, please reinstall`, substitutions: [names] });
+	}
 }

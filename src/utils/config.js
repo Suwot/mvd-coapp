@@ -22,16 +22,18 @@ try {
 export const APP_VERSION = process.env.APP_VERSION || version;
 
 // 2. Paths & Storage
-const isSnap = !!(process.env.SNAP || process.env.SNAP_REVISION) || os.tmpdir().includes('snap');
+export const isSnap = !!(process.env.SNAP || process.env.SNAP_REVISION) || os.tmpdir().includes('snap');
 const cacheBase = process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
 const tempName = IS_LINUX ? `mvdcoapp-${process.getuid()}` : 'mvdcoapp';
 const rawTempDir = isSnap ? path.join(cacheBase, 'mvdcoapp') : path.join(os.tmpdir(), tempName);
 
 let tempDir;
+export let tempDirError;
 try {
 	if (!fs.existsSync(rawTempDir)) fs.mkdirSync(rawTempDir, { recursive: true, mode: 0o700 });
 	tempDir = fs.realpathSync(rawTempDir);
-} catch {
+} catch (error) {
+	tempDirError = error;
 	tempDir = rawTempDir;
 }
 

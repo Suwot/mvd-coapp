@@ -95,6 +95,54 @@ test('native host preserves destinations and owns tool lifetimes', { timeout: 30
 	assert.equal(connection.arch, process.arch);
 	assert.equal(connection.version, require('../package.json').version);
 	assert.ok(connection.capabilities.includes('download-v2'));
+	assert.equal(connection.diagnostics.binaries.diskspace.present, false);
+	assert.equal(connection.diagnostics.binaries.diskspace.error.code, 'ENOENT');
+	const disk = () => send({ command: 'get-disk-space', path: dir });
+	assert.equal((await disk()).diagnostic.stage, 'binary');
+	if (process.platform !== 'win32') {
+		const helper = path.join(dir, 'mvd-diskspace');
+		await fs.writeFile(helper, '#!/bin/sh\nprintf "errno=13\\n" >&2\nexit 4\n', { mode: 0o644 });
+		const inaccessible = await disk();
+		assert.equal(inaccessible.freeDiskSpace, null);
+		assert.equal(inaccessible.diagnostic.stage, 'spawn');
+		assert.equal(inaccessible.diagnostic.code, 'EACCES');
+		await fs.chmod(helper, 0o755);
+		const failed = await disk();
+		assert.equal(failed.freeDiskSpace, null);
+		assert.equal(failed.diagnostic.exitCode, 4);
+		assert.equal(failed.diagnostic.stderr, 'errno=13\n');
+		await fs.writeFile(helper, '#!/bin/sh\nprintf "FREE_BYTES=42\\n"\n');
+		const succeeded = await disk();
+		assert.equal(succeeded.freeDiskSpace, 42);
+		assert.equal(succeeded.diagnostic.outcome, 'success');
+		await fs.unlink(helper);
+	}
+	if (process.platform === 'darwin') {
+		const helper = path.join(dir, 'mvd-fileui');
+		const pick = () => send({ command: 'fileSystem', operation: 'chooseDirectory', params: { allowFallback: false } });
+		await fs.writeFile(helper, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+		assert.equal((await pick()).diagnostic.outcome, 'cancelled');
+		await fs.writeFile(helper, '#!/bin/sh\nprintf "dyld: Library not loaded: /usr/lib/example\\n" >&2\nexit 1\n');
+		const failed = await pick();
+		assert.equal(failed.cancelled, undefined);
+		assert.equal(failed.diagnostic.exitCode, 1);
+		assert.equal(failed.diagnostic.stderr, 'dyld: Library not loaded: /usr/lib/example\n');
+		await fs.unlink(helper);
+	}
+
+
+	const invalidCache = path.join(dir, 'not-a-directory');
+	await fs.writeFile(invalidCache, '');
+	const failedStartup = nativeHost(hostBinary, packaged ? [] : [entry], { ...env, SNAP: 'fixture', XDG_CACHE_HOME: invalidCache });
+	try {
+		const handshake = await failedStartup.ready;
+		assert.equal(handshake.success, true);
+		assert.match(handshake.diagnostics.tempDirectory.code, /^(?:ENOTDIR|ENOENT)$/);
+		assert.match(handshake.diagnostics.startupLog.code, /^(?:ENOTDIR|ENOENT)$/);
+	} finally {
+		failedStartup.child.stdin.end();
+		await failedStartup.exited;
+	}
 
 	const filename = 'fixture.mp4';
 	const target = path.join(dir, filename);
@@ -106,6 +154,8 @@ test('native host preserves destinations and owns tool lifetimes', { timeout: 30
 	await fs.chmod(target, 0o600);
 	const blocked = await download('/forbidden');
 	assert.equal(blocked.httpStatus, 403);
+	assert.equal(blocked.diagnostic.stage, 'http-response');
+	assert.equal(blocked.diagnostic.httpStatus, 403);
 	assert.equal(blocked.responseHeaders['x-fixture'], 'blocked');
 	assert.equal(await fs.readFile(target, 'utf8'), 'previous');
 	for (const [name, allowOverwrite] of [[filename, true], ['new.mp4', false]]) {
@@ -261,6 +311,7 @@ console.log(path.join(get('--initial'), get('--title') === 'replace' ? 'clip (1)
 		const newStopped = await newRecording;
 		assert.equal(newStopped.path, newPath);
 		assert.equal(newStopped.canceled, true);
+		assert.equal(newStopped.diagnostic.outcome, 'cancelled');
 		assert.equal(spawnSync(ffmpeg, ['-v', 'error', '-i', newPath, '-f', 'null', '-']).status, 0);
 
 		const recording = path.join(dir, 'recording.wav');
@@ -279,10 +330,12 @@ console.log(path.join(get('--initial'), get('--title') === 'replace' ? 'clip (1)
 		const failure = await ffmpegDownload('fail', ['-f', 'lavfi', '-i', 'nonexistent_fixture_filter']);
 		assert.equal(failure.success, false);
 		assert.equal(failure.fileExists, false);
+		assert.equal(failure.diagnostic.outcome, 'failure');
 		assert.equal(await fs.readFile(recording, 'utf8'), 'original recording');
 		const success = await ffmpegDownload('done', ['-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=16000', '-t', '0.1']);
 		assert.equal(success.success, true);
 		assert.equal(success.path, recording);
+		assert.equal(success.diagnostic.outcome, 'success');
 		assert.equal(spawnSync(ffmpeg, ['-v', 'error', '-i', recording, '-f', 'null', '-']).status, 0);
 		await fs.unlink(installed);
 	}

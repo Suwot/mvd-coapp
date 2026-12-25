@@ -60,7 +60,7 @@ function nativeHost(binary, args = [], env = process.env, identity) {
 	return { child, events, exited, ready, request };
 }
 
-async function smoke(binary, ffmpeg, expected) {
+async function smoke(binary, ffmpeg, expected, inventory) {
 	const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mvdcoapp-smoke-✓-'));
 	const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir, XDG_CACHE_HOME: dir };
 	delete env.APP_VERSION;
@@ -76,6 +76,14 @@ async function smoke(binary, ffmpeg, expected) {
 		const connection = await Promise.race([host.ready, deadline]);
 		assert.equal(connection.success, true);
 		for (const [key, value] of Object.entries(expected)) assert.equal(connection[key], value, key);
+		for (const [component, metadata] of Object.entries(inventory || {})) {
+			const binary = connection.diagnostics.binaries[component];
+			assert.equal(binary.present, true);
+			assert.equal(binary.isFile, true);
+			// Compare serialized data because absent metadata fields are omitted on the wire.
+			assert.deepEqual(binary.packaged, JSON.parse(JSON.stringify(metadata)), component);
+		}
+
 		const disk = await Promise.race([host.request({ command: 'get-disk-space', path: dir }), deadline]);
 		assert.equal(disk.success, true);
 		assert.ok(Number.isFinite(disk.freeDiskSpace) && disk.freeDiskSpace >= 0, JSON.stringify(disk));

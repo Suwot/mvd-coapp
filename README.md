@@ -88,7 +88,7 @@ Previous versions, installation packages and release checksums are available und
 
 The browser extension handles media detection, stream interpretation, FFmpeg command construction, download scheduling and the user interface.
 
-The extension and CoApp use one current media execution contract. The extension requires CoApp 1.14.26 or later for this contract and shows its update notice for older hosts. Automatic engine selection can use WASM when available.
+The extension and CoApp use one current media execution contract. Extension requires minimum CoApp version, varied by the extension version, and shows its update notice when it's under minimum target. Automatic engine selection can use WASM when available.
 
 CoApp reads FFmpeg stderr incrementally and bounds semantic records to 16 Ki UTF-16 code units. It collects up to 64 Ki UTF-16 code units of input headers, durations and streams across inputs until stream mapping, output or completion. Preview and analysis return that metadata in `inputDescription`. Downloads send it once with the cumulative `ffmpeg` progress observations. Changed observations are sent every 500 ms with a trailing flush before completion.
 
@@ -257,7 +257,7 @@ Build and distribution output shows the stage and target alongside live tool out
 
 The shared verifier checks executable formats, processor architectures, embedded runtime versions, FFmpeg identity, deployment targets, library dependencies, package contents and binary integrity.
 
-A native messaging handshake with the exact packaged build target, disk-space query through the packaged helper, and real FFmpeg output are checked when the packaged host can execute in the current environment. The disk-space and FFmpeg checks use a Unicode destination.
+A native messaging handshake with the exact packaged build target and verified binary inventory, disk-space query through the packaged helper, and real FFmpeg output are checked when the packaged host can execute in the current environment. The disk-space and FFmpeg checks use a Unicode destination.
 
 Static inspection and runtime execution are reported separately. Static checks do not establish runtime compatibility with every supported operating system.
 
@@ -371,6 +371,8 @@ Save As suggests an available filename in the initial folder, using the last sel
 Direct HTTP downloads validate the response and wait for incoming data before opening an approved replacement. Partial HTTP responses are accepted only when they represent the complete requested file.
 
 ### Diagnostics and privacy
+
+The host adds optional diagnostic observations to existing handshake, tool, download, disk-space and picker messages. The handshake uses the existing file checks to describe configured paths and carries build metadata extracted by release verification. Mach-O UUIDs identify the linked image across signing. PE and ELF file hashes identify the packaged inputs. The host launches no binary probes and does not hash installed files at runtime. Successful execution, failure and cancellation are reported by the operation that observes them.
 
 Media processing and persistent diagnostic logging take place locally.
 

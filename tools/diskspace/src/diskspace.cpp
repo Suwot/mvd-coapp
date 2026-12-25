@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 
@@ -42,7 +43,9 @@ int main(int argc, char* argv[]) {
         // Safe 64-bit multiplication to avoid potential 32-bit overflow
         freeBytes = static_cast<uint64_t>(stat.f_bavail) * static_cast<uint64_t>(stat.f_frsize);
     } else {
+        const int error = errno;
         perror("Error getting disk space");
+        fprintf(stderr, "errno=%d\n", error);
         return ERR_OS_CALL;
     }
 #endif

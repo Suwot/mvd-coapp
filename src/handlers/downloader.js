@@ -5,7 +5,7 @@ import http from 'http';
 import https from 'https';
 import { pipeline, Readable } from 'stream';
 import { promisify } from 'util';
-import { CoAppError, logDebug, getFreeDiskSpace, normalizeForFsWindows, sanitizeFilename, ensureUniqueFilename } from '../utils/utils';
+import { CoAppError, logDebug, getFreeDiskSpace, normalizeForFsWindows, sanitizeFilename, ensureUniqueFilename, systemError } from '../utils/utils';
 import { IS_WINDOWS } from '../utils/config';
 import { handleRunTool } from './tools';
 
@@ -102,6 +102,7 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
 	let downloadedBytes = 0;
 	let canceled = false;
 	const startedAt = Date.now();
+	const diagnostic = { component: 'direct-download', operation: 'direct-download', stage: 'http-request' };
 
 	entry.cancel = () => {
 		canceled = true;
@@ -136,6 +137,7 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
 			currentUrl = nextUrl;
 		}
 
+		diagnostic.stage = 'http-response';
 		if (response.statusCode < 200 || response.statusCode >= 300) {
 			const error = new Error(`Direct download failed with HTTP ${response.statusCode}`);
 			error.httpStatus = response.statusCode;
@@ -158,6 +160,7 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
 		if (canceled) throw new Error('Download canceled');
 		if (first.done) throw new Error('Server returned an empty download');
 
+		diagnostic.stage = 'open-output';
 		let fd;
 		try {
 			fd = fs.openSync(writePath, 'wx');
@@ -188,6 +191,7 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
 				next = await body.next();
 			}
 		})(), { objectMode: false });
+		diagnostic.stage = 'transfer';
 		await pipeToFile(chunks, output);
 		if (canceled) throw new Error('Download canceled');
 		if (!response.complete) throw new Error('Server closed the connection before completing the download');
@@ -201,7 +205,8 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
 			path: finalPath,
 			fileExists: true,
 			filename: finalFilename,
-			totalBytes: downloadedBytes || totalBytes
+			totalBytes: downloadedBytes || totalBytes,
+			diagnostic: { ...diagnostic, outcome: 'success', timestamp: Date.now() }
 		};
 	} catch (error) {
 		response?.destroy();
@@ -223,7 +228,9 @@ async function startDirectDownload(request, responder, { finalPath, finalFilenam
 			...(canceled ? { canceled: true } : {}),
 			...(Number.isFinite(error.httpStatus) ? { httpStatus: error.httpStatus } : {}),
 			...(error.responseHeaders ? { responseHeaders: error.responseHeaders } : {}),
-			error: canceled ? 'Download canceled' : error.message
+			error: canceled ? 'Download canceled' : error.message,
+			diagnostic: { ...diagnostic, ...systemError(error), httpStatus: error.httpStatus,
+				outcome: canceled ? 'cancelled' : 'failure', timestamp: Date.now() }
 		};
 	}
 }
@@ -297,8 +304,8 @@ async function startDownload(params, responder) {
 	}
 
 	// Disk space report (once at start as per original)
-	getFreeDiskSpace(resolvedDir).then(free => {
-		responder.send({ command: 'download-disk-space', downloadId, targetDir: resolvedDir, freeBytes: free });
+	getFreeDiskSpace(resolvedDir, command).then(({ freeDiskSpace, diagnostic }) => {
+		responder.send({ command: 'download-disk-space', downloadId, targetDir: resolvedDir, freeBytes: freeDiskSpace, diagnostic });
 	});
 
 	if (allowOverwrite && (typeof filename !== 'string' || !filename || filename === '.' || filename === '..'
@@ -344,7 +351,7 @@ async function startDownload(params, responder) {
 			}
 		});
 
-		const { stderr, ffmpeg } = spawnResult;
+		const { stderr, ffmpeg, diagnostic } = spawnResult;
 		// The bundled FFmpeg can exit 0 after declining to open an existing destination.
 		const refused = spawnResult.success && spawnResult.refused;
 		const after = refused ? null : statIfPresent(spawnPath);
@@ -353,6 +360,8 @@ async function startDownload(params, responder) {
 		const fileExists = Boolean(after && !untouched);
 		const totalBytes = fileExists ? Number(after.size) : 0;
 		const canceled = entry.stopWaitMs !== undefined;
+		if (canceled && diagnostic?.stage === 'process') diagnostic.outcome = 'cancelled';
+		if (refused && diagnostic) Object.assign(diagnostic, { outcome: 'failure', code: 'EEXIST' });
 		const key = canceled && spawnResult.key === 'EIO' ? 'USER_CANCELLED' : spawnResult.key;
 
 		const finalResult = {
@@ -369,6 +378,7 @@ async function startDownload(params, responder) {
 			...(refused ? { key: 'EEXIST', error: 'FFmpeg refused to overwrite the destination' }
 				: { ...(key ? { key } : {}), ...(spawnResult.error ? { error: spawnResult.error } : {}) }),
 			ffmpeg,
+			diagnostic,
 			...(stderr ? { stderr } : {}),
 			...(Array.isArray(spawnResult.substitutions) && spawnResult.substitutions.length ? { substitutions: spawnResult.substitutions } : {})
 		};

@@ -59,6 +59,10 @@ int main(int argc, const char *argv[]) {
             fputs("File picker did not return a path\n", stderr);
             return 2;
         }
-        return puts(selectedPath) == EOF || fflush(stdout) == EOF ? 2 : 0;
+        if (puts(selectedPath) == EOF || fflush(stdout) == EOF) {
+            perror("Error writing file picker result");
+            return 2;
+        }
+        return 0;
     }
 }

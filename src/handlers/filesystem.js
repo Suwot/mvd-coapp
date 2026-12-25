@@ -2,7 +2,8 @@ import fs, { promises as fsp } from 'fs';
 import path from 'path';
 import os from 'os';
 import { spawn } from 'child_process';
-import { logDebug, normalizeForFsWindows, CoAppError, checkBinaries, sanitizeFilename, ensureUniqueFilename, resolveExistingDirectory } from '../utils/utils';
+import { logDebug, normalizeForFsWindows, CoAppError, checkBinaries, sanitizeFilename, ensureUniqueFilename, resolveExistingDirectory, systemError } from '../utils/utils';
+import { BINARIES } from '../utils/config';
 import { getLinuxDialog } from '../core/linux-dialog';
 import { register } from '../core/processes';
 import { isDownloadPathInUse } from './downloader';
@@ -61,9 +62,8 @@ async function openFile(params) {
 	}
 
 	const command = getOpenFileCommand(filePath);
-	await executeSimple(command.cmd, command.args);
-    
-	return { success: true, operation: 'openFile', filePath };
+	const diagnostic = await executeFileAction(command, 'openFile');
+	return { success: true, operation: 'openFile', filePath, diagnostic };
 }
 
 async function showInFolder(params) {
@@ -87,8 +87,8 @@ async function showInFolder(params) {
 		command = getShowInFolderCommand(filePath);
 	}
 
-	await executeSimple(command.cmd, command.args);
-	return { success: true, operation: 'showInFolder', filePath };
+	const diagnostic = await executeFileAction(command, 'showInFolder');
+	return { success: true, operation: 'showInFolder', filePath, diagnostic };
 }
 
 async function chooseDestination(params, operation) {
@@ -97,11 +97,14 @@ async function chooseDestination(params, operation) {
 	logDebug(`[FS] Request to ${operation}: ${title}`);
 
 	let stage = 'picker';
+	const diagnostic = { component: 'fileui', operation, executable: BINARIES.fileui };
 	let preferredFallback;
 	try {
 		const command = isDirectory
 			? await getChooseDirectoryCommand(title, defaultPath)
 			: await getChooseSaveLocationCommand(defaultName, title, defaultPath);
+		diagnostic.executable = command.cmd || command.backend || diagnostic.executable;
+		diagnostic.portalFailure = command.portalFailure;
 		preferredFallback = command.fallbackDirectory;
 		if (preferredFallback) throw new CoAppError('No Linux file chooser is available', 'ENOSYS');
 		const selectedPath = command.selectedPath
@@ -118,6 +121,7 @@ async function chooseDestination(params, operation) {
 			success: true,
 			operation,
 			isAutoFallback: false,
+			diagnostic: { ...diagnostic, stage, outcome: 'success', timestamp: Date.now() },
 			...(isDirectory ? { selectedPath } : {
 				path: selectedPath,
 				directory,
@@ -127,15 +131,24 @@ async function chooseDestination(params, operation) {
 		};
 	} catch (err) {
 		const key = err.key || err.code || 'internalError';
+		Object.assign(diagnostic, {
+			...systemError(err),
+			code: err.nativeCode || key,
+			executable: err.backend || diagnostic.executable,
+			stage: err.stage || (key === 'binaryNotFound' ? 'binary' : stage),
+			outcome: err.nativeCode === 'HOST_SHUTDOWN' ? 'failure' : key === 'USER_CANCELLED' ? 'cancelled' : key === 'ETIMEDOUT' ? 'timeout' : 'failure',
+			exitCode: err.exitCode, signal: err.signal, stderr: err.stderr, portalResponse: err.portalResponse,
+			timestamp: Date.now()
+		});
 		if (key === 'USER_CANCELLED') {
-			return { success: true, operation, cancelled: true, key };
+			return { success: true, operation, cancelled: true, key, diagnostic };
 		}
 
 		const pickerFailure = { stage, code: err.nativeCode || key, exitCode: err.exitCode, signal: err.signal };
 		logDebug(`[FS] ${operation} failed:`, pickerFailure, err.message);
 		const directory = allowFallback === false ? null : await findWritableFallbackFolder(preferredFallback);
 		if (!directory) {
-			return { success: false, operation, key, error: err.message, substitutions: err.substitutions, pickerFailure };
+			return { success: false, operation, key, error: err.message, substitutions: err.substitutions, pickerFailure, diagnostic };
 		}
 
 		const filename = isDirectory ? null : ensureUniqueFilename(directory, sanitizeFilename(defaultName, 'video'));
@@ -146,7 +159,7 @@ async function chooseDestination(params, operation) {
 			...(isDirectory ? { selectedPath: directory } : { path: path.join(directory, filename), directory, filename }),
 			isAutoFallback: true,
 			originalError: err.message,
-			pickerFailure,
+			pickerFailure, diagnostic,
 			key: 'directoryAccessFallback'
 		};
 	}
@@ -236,6 +249,19 @@ async function getChooseSaveLocationCommand(defaultName, title, defaultPath) {
 
 // --- Internal Helpers ---
 
+async function executeFileAction(command, operation) {
+	const diagnostic = { component: 'fileui', operation, executable: command.cmd };
+	try {
+		await executeSimple(command.cmd, command.args);
+		return { ...diagnostic, stage: 'process', outcome: 'success', timestamp: Date.now() };
+	} catch (error) {
+		error.diagnostic = { ...diagnostic, ...systemError(error),
+			stage: error.stage || 'spawn', exitCode: error.exitCode, signal: error.signal, stderr: error.stderr,
+			outcome: 'failure', timestamp: Date.now() };
+		throw error;
+	}
+}
+
 async function executeSimple(cmd, args, capture = false) {
 	return new Promise((resolve, reject) => {
 		logDebug(`[FS] Executing: ${cmd} ${args.join(' ')}`);
@@ -251,14 +277,15 @@ async function executeSimple(cmd, args, capture = false) {
 
 		child.on('close', (code, signal) => {
 			if (code === 0) resolve(out);
-			else if (code === 1 && capture) {
-				reject(new CoAppError('Cancelled', 'USER_CANCELLED'));
-			} else {
-				reject(Object.assign(new CoAppError(err || (signal ? `Signal ${signal}` : `Exit ${code}`), 'EIO'), { exitCode: code, signal }));
+			else {
+				const cancelled = code === 1 && capture && !out && !err.trim();
+				const error = new CoAppError(cancelled ? 'Cancelled' : err || (signal ? `Signal ${signal}` : `Exit ${code}`),
+					cancelled ? 'USER_CANCELLED' : 'EIO');
+				reject(Object.assign(error, { stage: 'process', exitCode: code, signal, stderr: err.slice(-2048) }));
 			}
 		});
 		child.on('error', (e) => {
-			reject(Object.assign(new CoAppError(e.message, e.code === 'ENOENT' ? 'ENOENT' : 'EIO'), { nativeCode: e.code }));
+			reject(Object.assign(new CoAppError(e.message, e.code === 'ENOENT' ? 'ENOENT' : 'EIO'), { ...systemError(e), nativeCode: e.code, stage: 'spawn' }));
 		});
 	});
 }
@@ -271,7 +298,7 @@ async function testWritePermissions(dir) {
 		await fsp.unlink(norm);
 	} catch (e) {
 		logDebug(`[FS] testWritePermissions failed for ${dir}: ${e.message}`);
-		throw new CoAppError(`Write failed: ${e.code}`, e.code || 'EACCES');
+		throw Object.assign(new CoAppError(`Write failed: ${e.code}`, e.code || 'EACCES'), systemError(e));
 	}
 }
 

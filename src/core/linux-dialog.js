@@ -30,7 +30,7 @@ async function tryPortalDialog(type, options) {
 		let interrupt;
 		const interrupted = new Promise((_, reject) => { interrupt = reject; });
 		const wait = promise => Promise.race([promise, interrupted]);
-		cancel = () => interrupt(new CoAppError('Dialog cancelled', 'USER_CANCELLED'));
+		cancel = () => interrupt(Object.assign(new CoAppError('Dialog cancelled', 'USER_CANCELLED'), { nativeCode: 'HOST_SHUTDOWN' }));
 		pendingDialogs.add(cancel);
 		timer = setTimeout(() => interrupt(new CoAppError('File chooser timed out', 'ETIMEDOUT')), 290000);
 		const response = new Promise(resolve => { receiveResponse = resolve; });
@@ -68,18 +68,18 @@ async function tryPortalDialog(type, options) {
 		received.clear();
 		if (earlyResponse) receiveResponse(earlyResponse);
 		const [code, results] = await wait(response);
-		if (code === 1) throw new CoAppError('Dialog cancelled', 'USER_CANCELLED');
+		if (code === 1) throw Object.assign(new CoAppError('Dialog cancelled', 'USER_CANCELLED'), { portalResponse: code });
 		const uri = results?.uris?.value?.[0];
 		if (code !== 0 || typeof uri !== 'string' || !uri.startsWith('file://')) {
-			throw new CoAppError('File chooser did not return a local path', 'EIO');
+			throw Object.assign(new CoAppError('File chooser did not return a local path', 'EIO'), { portalResponse: code });
 		}
-		return fileURLToPath(uri);
+		return { selectedPath: fileURLToPath(uri) };
 	} catch (error) {
 		logDebug('Portal dialog failed:', error.message);
 		if (handle || error.key === 'USER_CANCELLED' || error.key === 'ETIMEDOUT') {
-			throw error;
+			throw Object.assign(error, { backend: 'xdg-desktop-portal' });
 		}
-		return null;
+		return { portalFailure: error.type || error.code || error.name };
 	} finally {
 		clearTimeout(timer);
 		pendingDialogs.delete(cancel);
@@ -164,14 +164,14 @@ export async function getLinuxDialog(type, title, defaultPath, suggestName) {
             || os.homedir();
 		options.defaultName = suggestName(options.defaultPath);
 	}
-	const selectedPath = await tryPortalDialog(type, options);
-	if (selectedPath) return { selectedPath };
+	const portal = await tryPortalDialog(type, options);
+	if (portal?.selectedPath) return { ...portal, backend: 'xdg-desktop-portal' };
 
 	const tool = pickDirectTool();
-	if (tool) return runDirectTool(tool, type, options);
+	if (tool) return { ...runDirectTool(tool, type, options), portalFailure: portal?.portalFailure };
 
 	downloads ??= resolveDownloads();
-	return { fallbackDirectory: downloads };
+	return { fallbackDirectory: downloads, portalFailure: portal?.portalFailure };
 }
 
 export function getLinuxInstallerDialog(text, title, canUninstall) {

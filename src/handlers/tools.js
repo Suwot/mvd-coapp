@@ -3,8 +3,8 @@ import { spawn } from 'child_process';
 import http from 'http';
 import fs, { promises as fsp } from 'fs';
 import path from 'path';
-import { logDebug, getFullEnv, CoAppError, checkBinaries } from '../utils/utils';
-import { TEMP_DIR, DEFAULT_TOOL_TIMEOUT, PREVIEW_TOOL_TIMEOUT, MAX_NATIVE_RESPONSE_BYTES } from '../utils/config';
+import { logDebug, getFullEnv, CoAppError, checkBinaries, systemError } from '../utils/utils';
+import { BINARIES, TEMP_DIR, DEFAULT_TOOL_TIMEOUT, PREVIEW_TOOL_TIMEOUT, MAX_NATIVE_RESPONSE_BYTES } from '../utils/config';
 import { register, terminate } from '../core/processes';
 
 const LINE_LIMIT = 16 * 1024;
@@ -294,9 +294,11 @@ export async function handleRunTool(params, hooks = {}) {
 	let outputPath;
 	let stagedInputs;
 	let keepPreview = false;
+	const diagnostic = { component: 'ffmpeg', operation: job?.kind || 'runTool', executable: BINARIES.ffmpeg, stage: 'binary' };
 	try {
 		if (tool !== 'ffmpeg') throw new CoAppError(`Invalid tool: ${tool}`, 'EINVAL');
 		const toolPath = checkBinaries('ffmpeg');
+		diagnostic.stage = 'prepare';
 		const finalArgs = [...args];
 		const format = job?.output?.format || 'jpg';
 		if (job?.kind === 'preview' && job.output) {
@@ -314,6 +316,7 @@ export async function handleRunTool(params, hooks = {}) {
 		const stderr = createStderrReader(job, onProgress, refusalMarker);
 
 		logDebug('[Tools] Executing:', { command: toolPath, args: stagedInputs.args, job });
+		diagnostic.stage = 'spawn';
 		const child = spawn(toolPath, stagedInputs.args, {
 			env: getFullEnv(), stdio: ['pipe', 'ignore', 'pipe']
 		});
@@ -338,6 +341,12 @@ export async function handleRunTool(params, hooks = {}) {
 				clearTimeout(timer);
 				logDebug('[Tools] Process closed:', { tool, job, code, signal });
 				const output = stderr.finish();
+				Object.assign(diagnostic, {
+					stage: spawnError ? 'spawn' : 'process',
+					outcome: timedOut ? 'timeout' : processingCanceled ? 'cancelled' : code === 0 ? 'success' : 'failure',
+					exitCode: code, signal, timestamp: Date.now(),
+					...(spawnError ? systemError(spawnError) : {})
+				});
 				if (timedOut) {
 					resolve({ success: false, timeout: true, ...output, code: null, signal: signal || 'SIGTERM', key: 'ETIMEDOUT' });
 				} else if (spawnError) {
@@ -353,23 +362,27 @@ export async function handleRunTool(params, hooks = {}) {
 		});
 
 		if (outputPath && !result.timeout && fs.existsSync(outputPath)) {
+			diagnostic.stage = 'read-result';
 			// Include the serialized metadata and diagnostics in the frame budget.
 			const availableBytes = MAX_NATIVE_RESPONSE_BYTES - 4096 - Buffer.byteLength(JSON.stringify(result));
 			if ((await fsp.stat(outputPath)).size > Math.floor(availableBytes / 4) * 3) {
-				return { ...result, success: false, error: 'Preview exceeds the native messaging size limit', key: 'EOVERFLOW' };
+				return { ...result, diagnostic: { ...diagnostic, outcome: 'failure', code: 'EOVERFLOW', timestamp: Date.now() },
+					success: false, error: 'Preview exceeds the native messaging size limit', key: 'EOVERFLOW' };
 			}
 			const buffer = await fsp.readFile(outputPath);
+			diagnostic.stage = 'process';
 			const mime = format === 'png' ? 'image/png' : 'image/jpeg';
 			result.data = { previewUrl: `data:${mime};base64,${buffer.toString('base64')}`, noVideoStream: result.noVideoStream };
 			keepPreview = job.output.temp === false;
 		}
-		return result;
+		return { ...result, diagnostic };
 	} catch (err) {
 		return {
 			success: false,
 			error: err.message,
 			key: err.key || 'internalError',
-			substitutions: err.substitutions || []
+			substitutions: err.substitutions || [],
+			diagnostic: { ...diagnostic, ...systemError(err), outcome: 'failure', timestamp: Date.now() }
 		};
 	} finally {
 		if (stagedInputs) await stagedInputs.cleanup();
