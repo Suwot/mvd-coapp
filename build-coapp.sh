@@ -32,31 +32,36 @@ inspect() { node "$ROOT_DIR/scripts/verify.js" "$@"; }
 
 finish() {
 	local code=$1 outcome=Succeeded stopped=Failed name result index=0
+	local outcome_color=32 color line
 	case "$code" in
 	0) ;;
-	130|143) outcome=Interrupted; stopped=Interrupted ;;
-	*) outcome=Failed ;;
+	130|143) outcome=Interrupted; stopped=Interrupted; outcome_color=33 ;;
+	*) outcome=Failed; outcome_color=31 ;;
 	esac
 	printf '\n%s %s summary (%ss)\n' "$command" "${selection:-${selected[0]}}" "$SECONDS"
 	for name in "${selected[@]}"; do
 		result='Not attempted'
+		color=90
 		if (( index < completed )); then
+			color=32
 			case "$command" in
 			build) result='Build succeeded' ;;
 			dist) result='Build succeeded, distribution verified and retained' ;;
 			verify) result='Distribution verified' ;;
 			esac
 		elif [[ "$name" == "$target" ]]; then
+			color=$outcome_color
 			result="$stopped at $stage_name"
 			if (( index < compiled )); then result="Build succeeded, $result"; fi
 		fi
-		printf '  %-12s %s\n' "$name" "$result"
+		printf -v line '  %-12s %s' "$name" "$result"
+		status_line "$color" "$line"
 		index=$((index + 1))
 	done
-	printf '  %s: %s/%s targets completed' "$outcome" "$completed" "${#selected[@]}"
-	if [[ "$command" == dist ]]; then printf ', %s built' "$compiled"; fi
-	if (( code != 0 )) && [[ -z "$target" ]]; then printf ' (%s)' "$stage_name"; fi
-	printf '\n'
+	printf -v line '  %s: %s/%s targets completed' "$outcome" "$completed" "${#selected[@]}"
+	if [[ "$command" == dist ]]; then line+=", $compiled built"; fi
+	if (( code != 0 )) && [[ -z "$target" ]]; then line+=" ($stage_name)"; fi
+	status_line "$outcome_color" "$line"
 	if [[ -n "$work" ]]; then rm -rf "$work" || log_info "Could not remove $work" >&2; fi
 }
 
