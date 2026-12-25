@@ -4,7 +4,7 @@ import { logStartup } from './utils/utils';
 import { initializeMessaging } from './core/router';
 import { handleDoubleClick, handleCliArgs, showUsage } from './core/installer_cli';
 
-logStartup();
+const startupLogError = logStartup();
 
 const args = process.argv.slice(2);
 const isStdinTTY = !!process.stdin.isTTY;
@@ -24,7 +24,7 @@ const isStdinTTY = !!process.stdin.isTTY;
 	// 3. Native Messaging (Broad ID check)
 	const isMessaging = args.some(arg => ALLOWED_IDS.some(id => arg.includes(id)));
 	if (isMessaging && !isStdinTTY) {
-		return initializeMessaging();
+		return initializeMessaging(startupLogError);
 	}
 
 	// 4. Reject everything else

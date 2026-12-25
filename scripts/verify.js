@@ -57,15 +57,17 @@ function above(actual, baseline) {
 }
 
 function checkMacLoads(loads, target, kind) {
-	const build = loads.match(/cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (\S+)\s+minos (\d+(?:\.\d+)+)/);
-	const legacy = loads.match(/cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\d+(?:\.\d+)+)/);
+	const build = loads.match(/cmd LC_BUILD_VERSION\s+cmdsize \d+\s+platform (\S+)\s+minos (\d+(?:\.\d+)+)(?:\s+sdk (\d+(?:\.\d+)*))?/);
+	const legacy = loads.match(/cmd LC_VERSION_MIN_MACOSX\s+cmdsize \d+\s+version (\d+(?:\.\d+)+)(?:\s+sdk (\d+(?:\.\d+)*))?/);
 	requireCheck(build ? /^(?:1|macos)$/i.test(build[1]) : legacy, 'Missing macOS Mach-O deployment metadata');
 	const minimum = build?.[2] ?? legacy[1];
 	const baseline = kind === 'helper' ? target.helpers : target.baseline;
 	requireCheck(!above(minimum, baseline), 'Mach-O deployment target ' + minimum + ' exceeds ' + baseline);
+	const swiftLibraries = [];
 	for (const [, command, library] of loads.matchAll(/cmd (LC_\w*DYLIB)\s+cmdsize \d+\s+name (.*?) \(offset/g)) {
 		if (command === 'LC_ID_DYLIB') continue;
 		if (/^(?:@rpath|\/usr\/lib\/swift)\/libswift\w+\.dylib$/.test(library)) {
+			if (command !== 'LC_LOAD_WEAK_DYLIB') swiftLibraries.push(library);
 			requireCheck(!library.startsWith('@rpath/') || /^\s+path \/usr\/lib\/swift \(offset/m.test(loads), 'Missing system Swift rpath');
 			requireCheck(command === 'LC_LOAD_WEAK_DYLIB' || !above('10.14.4', baseline),
 				'Required Swift runtime library ' + library + ' is unavailable on stock macOS ' + baseline);
@@ -73,6 +75,11 @@ function checkMacLoads(loads, target, kind) {
 			requireCheck(/^\/(usr\/lib\/|System\/Library\/Frameworks\/)/.test(library), 'Unbundled Mach-O dependency: ' + library);
 		}
 	}
+	return {
+		minimum, sdk: build?.[3] ?? legacy?.[2],
+		uuid: loads.match(/cmd LC_UUID\s+cmdsize \d+\s+uuid ([0-9A-F-]+)/i)?.[1],
+		...(swiftLibraries.length ? { runtimeLibraries: swiftLibraries } : {})
+	};
 }
 
 function checkLinux(output, target) {
@@ -86,9 +93,12 @@ function checkLinux(output, target) {
 	}
 	const cpp = target.arch === 'x64' ? ['3.4.19', '1.3.7'] : ['3.4.25', '1.3.11'];
 	const limits = { GLIBC: target.baseline, GLIBCXX: cpp[0], CXXABI: cpp[1] };
+	const symbols = {};
 	for (const [, family, tag] of output.matchAll(/Name: (GLIBCXX|GLIBC|CXXABI)_([\w.]+)/g)) {
 		requireCheck(/^\d+(?:\.\d+)+$/.test(tag) && !above(tag, limits[family]), family + '_' + tag + ' exceeds ' + limits[family]);
+		if (!symbols[family] || above(tag, symbols[family])) symbols[family] = tag;
 	}
+	return { interpreter, symbols };
 }
 
 function checkPEVersion(bytes) {
@@ -112,7 +122,9 @@ function checkWindows(output, target, kind) {
 	requireCheck(major && minor && !above(major + '.' + minor, baseline), 'PE subsystem exceeds Windows ' + baseline);
 	const systemDll = /^(?:advapi32|avicap32|bcrypt|comctl32|comdlg32|crypt32|dbghelp|gdi32|iphlpapi|kernel32|msvcrt|ole32|oleaut32|psapi|shell32|shlwapi|user32|userenv|winmm|ws2_32)\.dll$/i;
 	const ucrt = /^(?:ucrtbase|api-ms-win-crt-[\w-]+)\.dll$/i;
+	const crtLibraries = [];
 	for (const [, dll] of output.matchAll(/^\s+Name: (\S+\.dll)$/gim)) {
+		if (ucrt.test(dll) || /^msvcrt\.dll$/i.test(dll)) crtLibraries.push(dll.toLowerCase());
 		if (ucrt.test(dll)) {
 			requireCheck(!above('10.0', baseline), 'PE depends on ' + dll + ', which is not part of stock Windows ' + baseline);
 		} else {
@@ -127,17 +139,13 @@ function checkWindows(output, target, kind) {
 			requireCheck(output.includes('IMAGE_DLL_CHARACTERISTICS_' + flag), 'Missing PE mitigation: ' + flag);
 		}
 	}
+	return { subsystem: major + '.' + minor, ...(crtLibraries.length ? { runtimeLibraries: crtLibraries } : {}) };
 }
 
-function expectedFFmpeg() {
-	// The extension sees this existing handshake field. Validate supplied inputs against it.
-	const source = fs.readFileSync(path.join(root, 'src/utils/utils.js'), 'utf8');
-	const declared = source.match(/\bffmpegVersion:\s*'([^']+)'/)?.[1];
-	requireCheck(declared, 'Cannot read the FFmpeg version declared in the native handshake');
-	return declared;
-}
+// Release expectation. The runtime reports the identifier extracted from the verified input.
+const expectedFFmpeg = 'n8.0.1-max-video-downloader-1.9.5';
 
-function executable(target, kind, file) {
+function executable(target, kind, file, inventory = false) {
 	try {
 		const stats = fs.statSync(file);
 		requireCheck(stats.isFile() && stats.size > 0, 'Expected a nonempty executable');
@@ -152,23 +160,33 @@ function executable(target, kind, file) {
 					arm ? /^PE32\+.*\bexecutable\b.*\b(?:Aarch64|ARM64)\b/i : /^PE32\+.*\bexecutable\b.*\b(?:x86-64|x86_64)\b/
 		}[target.os];
 		requireCheck(expected.test(format), 'Wrong executable architecture or format: ' + format.trim());
-		const bytes = target.os === 'win' || kind !== 'helper' ? fs.readFileSync(file) : null;
+		const bytes = target.os === 'win' || kind !== 'helper' || inventory ? fs.readFileSync(file) : null;
+		let compatibility;
+		let binaryVersion;
 		if (target.os === 'mac') {
-			checkMacLoads(run('otool', ['-l', file]), target, kind);
+			compatibility = checkMacLoads(run('otool', ['-l', file]), target, kind);
 		} else if (target.os === 'linux') {
-			checkLinux(run(process.env.READELF || 'readelf', ['-l', '-d', '-V', file]), target);
+			compatibility = checkLinux(run(process.env.READELF || 'readelf', ['-l', '-d', '-V', file]), target);
 		} else {
-			checkWindows(run(process.env.LLVM_READOBJ || 'llvm-readobj', ['--file-headers', '--coff-imports', file]), target, kind);
-			if (kind === 'helper' || kind === 'installer') checkPEVersion(bytes);
+			compatibility = checkWindows(run(process.env.LLVM_READOBJ || 'llvm-readobj', ['--file-headers', '--coff-imports', file]), target, kind);
+			if (kind === 'helper' || kind === 'installer') {
+				checkPEVersion(bytes);
+				binaryVersion = version;
+			}
 		}
 		if (kind === 'ffmpeg') {
 			const versions = new Set(bytes.toString('latin1').match(/\bn\d+(?:\.\d+)+-max-video-downloader-\d+(?:\.\d+)+\b/g));
-			const wanted = expectedFFmpeg().replace('-', '-max-video-downloader-');
-			requireCheck(versions.size === 1 && versions.has(wanted), 'Expected FFmpeg ' + wanted + ', found ' + [...versions].join(', '));
+			requireCheck(versions.size === 1 && versions.has(expectedFFmpeg), 'Expected FFmpeg ' + expectedFFmpeg + ', found ' + [...versions].join(', '));
+			binaryVersion = [...versions][0].replace('-max-video-downloader-', '-');
 		}
 		if (kind === 'host') {
 			requireCheck(bytes.includes(Buffer.from(target.nodeVersion + '\0')), 'Expected embedded Node ' + target.nodeVersion);
 		}
+		if (inventory) return {
+			arch: target.arch, version: binaryVersion, ...compatibility,
+			// Signing a macOS distribution may change file bytes. LC_UUID identifies the Mach-O image.
+			...(target.os === 'mac' ? {} : { sha256: digest(bytes), size: stats.size })
+		};
 	} catch (error) {
 		throw new Error(target.name + ' ' + file + ': ' + error.message);
 	}
@@ -261,9 +279,15 @@ async function smokeHost(target, bin) {
 		return;
 	}
 	const ext = target.os === 'win' ? '.exe' : '';
+	const inventory = {
+		ffmpeg: executable(target, 'ffmpeg', path.join(bin, 'ffmpeg' + ext), true),
+		diskspace: executable(target, 'helper', path.join(bin, 'mvd-diskspace' + ext), true)
+	};
+	if (target.os !== 'linux') inventory.fileui = executable(target, 'helper', path.join(bin, 'mvd-fileui' + ext), true);
 	await smoke(path.join(bin, 'mvdcoapp' + ext), path.join(bin, 'ffmpeg' + ext), {
-		version, buildTarget: target.name, nodeVersion: target.nodeVersion, arch: target.arch, platform: nativeOs, ffmpegVersion: expectedFFmpeg()
-	});
+		version, buildTarget: target.name, nodeVersion: target.nodeVersion, arch: target.arch, platform: nativeOs,
+		ffmpegVersion: inventory.ffmpeg.version
+	}, inventory);
 	statusLine(process.stdout, 32, '  [' + target.name + '] Runtime smoke passed (native handshake, disk-space helper, FFmpeg) on ' + process.platform + ' ' + os.release() +
         ' (' + process.arch + '; runner CPU/guest mode is not inferred)');
 }
@@ -326,6 +350,7 @@ async function main([command, name, file, extra]) {
 			break;
 		}
 		case 'binary': executable(targetInfo(name), file, extra); break;
+		case 'inventory': console.log(JSON.stringify(executable(targetInfo(name), file, extra, true))); break;
 		case 'smoke': await smokeHost(targetInfo(name), file); break;
 		case 'dist': await distribution(targetInfo(name), file, extra); break;
 		case 'checksums':

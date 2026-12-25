@@ -172,11 +172,11 @@ build_binary() {
 	local ffmpeg="$BIN_DIR/$platform/ffmpeg$ext"
 	local build_dir="$BUILD_ROOT/$target"
 	local bundled_dir="$work/bundled-$target"
-	local cxx windres toolchain tool_arch mac_sdk linux_image docker_platform
+	local cxx windres toolchain tool_arch mac_sdk linux_image docker_platform ffmpeg_meta diskspace_meta fileui_meta=null
 	local rebuild_helpers=false
 	local -a opts=(--bundle --platform=node --minify) pkg_opts=(--target "$pkg_target")
 	stage "Verify supplied FFmpeg"
-	inspect binary "$target" ffmpeg "$ffmpeg"
+	ffmpeg_meta=$(inspect inventory "$target" ffmpeg "$ffmpeg")
 
 	tool_arch=x86_64
 	[[ "$arch" == x64 ]] || tool_arch=aarch64
@@ -224,7 +224,12 @@ build_binary() {
 	esac
 
 	stage "Bundle host JavaScript"
+	diskspace_meta=$(inspect inventory "$target" helper "$build_dir/mvd-diskspace$ext")
+	if [[ "$system" != linux ]]; then
+		fileui_meta=$(inspect inventory "$target" helper "$build_dir/mvd-fileui$ext")
+	fi
 	"$ROOT_DIR/node_modules/.bin/esbuild" src/index.js \
+		--define:COAPP_BINARY_METADATA="{\"ffmpeg\":$ffmpeg_meta,\"diskspace\":$diskspace_meta,\"fileui\":$fileui_meta}" \
 		--define:process.env.MVD_COAPP_BUILD_TARGET="\"$target\"" --target="${pkg_target%%-*}" --outfile="$bundled_dir/index.js" "${opts[@]}"
 	stage "Package native host ($pkg_target)"
 	(

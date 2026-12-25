@@ -232,6 +232,7 @@ int main() {
     // Handle dialog modes (pick-folder, save-file)
     HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(hr)) {
+        fwprintf(stderr, L"CoInitializeEx failed: 0x%08lX\n", static_cast<unsigned long>(hr));
         LocalFree(argv);
         return 2;
     }
@@ -244,6 +245,7 @@ int main() {
     }
     
     if (FAILED(hr) || !pfd) {
+        fwprintf(stderr, L"CoCreateInstance failed: 0x%08lX\n", static_cast<unsigned long>(hr));
         LocalFree(argv);
         CoUninitialize();
         return 2;
