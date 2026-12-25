@@ -185,6 +185,8 @@ Use `npm ci` for the locked JavaScript build tools. Platform toolchains and inst
 
 Windows distribution and verification require a 7-Zip executable that can extract NSIS installers. On macOS, install `7zz` with `brew install sevenzip`. Use `SEVEN_ZIP` to point to a compatible executable with a different name or location.
 
+Windows distribution preflight uses `makensis` to check that it can include `UAC.nsh` and resolve the matching `UAC.dll` plugin before any selected target starts.
+
 For Linux targets on macOS, install binutils with `brew install binutils`. The build can locate Homebrew's keg-only `readelf` without adding the binutils directory to `PATH`.
 
 On macOS 27, `create-dmg` can emit deprecation warnings from its `hdiutil` calls. The build shows these warnings and still verifies the resulting disk image.
@@ -249,7 +251,9 @@ For example, to build a Windows x64 installer:
 
 Native executables are written to `build/<target>/`, and distribution packages to `dist/`.
 
-For an occasional clean helper rebuild, append `--clean` to `build` or `dist`. From the parent workspace, use `npm run dist:all -- --clean`. This clears the selected platforms’ helper binaries and cache fingerprints once per platform, then rebuilds the selected targets’ normal output directories. Supplied FFmpeg binaries are preserved.
+For an occasional clean helper rebuild, append `--clean` to `build` or `dist`. This clears the selected platforms’ helper binaries and cache fingerprints once per platform, then rebuilds the selected targets’ normal output directories. Supplied FFmpeg binaries are preserved. `dist all --clean` also clears `dist/` after preflight. From the parent workspace, use `npm run dist:all -- --clean`.
+
+Targets run sequentially after preflight. The final summary shows which targets completed, which stage failed or was interrupted, and which targets were skipped. For `dist`, it reports native builds and retained verified packages separately.
 
 Build and distribution output shows the stage and target alongside live tool output. CoApp uses cyan for stages, green for success, yellow for warnings and skipped checks, and red for errors in interactive terminals. Set `NO_COLOR=1` to disable CoApp's colors.
 
@@ -317,7 +321,7 @@ npm test
 ./build-coapp.sh dist all
 ```
 
-This produces all eight distribution packages, the Linux installation script, `CHECKSUMS.sha256` and a local release verification record.
+Each verified package is moved into `dist/` immediately, so it remains available if a later target fails or the run is interrupted. `dist all` invalidates the previous release record before rebuilding and seals the release set only after every target succeeds in that invocation. A successful full run produces all eight packages, the Linux installation script, `CHECKSUMS.sha256` and a local release verification record.
 
 Inspect existing distributions without rebuilding:
 
@@ -335,7 +339,7 @@ Publish the release:
 
 Publication requires an authenticated GitHub CLI (`gh`), committed source code and a valid full release record. Existing assets for the same version can be replaced.
 
-Run `dist all` again if relevant build inputs or release artifacts have changed. Building a single-target distribution invalidates the previous full release record.
+Run `dist all` again after a partial run or when relevant inputs or release artifacts change. Building individual distributions also invalidates the release record. Packages from separate invocations cannot be combined into a publishable release.
 
 <details>
 <summary>Publication and VirusTotal configuration</summary>

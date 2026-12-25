@@ -360,7 +360,6 @@ async function main([command, name, file, extra]) {
 		case 'seal': {
 			const inputs = buildDigest();
 			requireCheck(inputs === extra, 'Build inputs changed during dist all');
-			exactFiles(name, [...releaseFiles, checksums]);
 			fs.writeFileSync(file, inputs + '\n' + releaseDigest(name) + '\n');
 			break;
 		}

@@ -22,10 +22,48 @@ status_line() {
 		log_info "$*"
 	fi
 }
-stage() { status_line 36 "  [$target] $*"; }
+stage() {
+	stage_name=$*
+	status_line 36 "  [${target:-workflow}] $stage_name"
+}
 fail() { status_line 31 "ERROR: $*" >&2; exit 1; }
 check_tool() { command -v "$1" >/dev/null || fail "Required tool not found: $1"; }
 inspect() { node "$ROOT_DIR/scripts/verify.js" "$@"; }
+
+finish() {
+	local code=$1 outcome=Succeeded stopped=Failed name result index=0
+	local outcome_color=32 color line
+	case "$code" in
+	0) ;;
+	130|143) outcome=Interrupted; stopped=Interrupted; outcome_color=33 ;;
+	*) outcome=Failed; outcome_color=31 ;;
+	esac
+	printf '\n%s %s summary (%ss)\n' "$command" "${selection:-${selected[0]}}" "$SECONDS"
+	for name in "${selected[@]}"; do
+		result='Not attempted'
+		color=90
+		if (( index < completed )); then
+			color=32
+			case "$command" in
+			build) result='Build succeeded' ;;
+			dist) result='Build succeeded, distribution verified and retained' ;;
+			verify) result='Distribution verified' ;;
+			esac
+		elif [[ "$name" == "$target" ]]; then
+			color=$outcome_color
+			result="$stopped at $stage_name"
+			if (( index < compiled )); then result="Build succeeded, $result"; fi
+		fi
+		printf -v line '  %-12s %s' "$name" "$result"
+		status_line "$color" "$line"
+		index=$((index + 1))
+	done
+	printf -v line '  %s: %s/%s targets completed' "$outcome" "$completed" "${#selected[@]}"
+	if [[ "$command" == dist ]]; then line+=", $compiled built"; fi
+	if (( code != 0 )) && [[ -z "$target" ]]; then line+=" ($stage_name)"; fi
+	status_line "$outcome_color" "$line"
+	if [[ -n "$work" ]]; then rm -rf "$work" || log_info "Could not remove $work" >&2; fi
+}
 
 check_prerequisite() {
 	local tool=$1 formula=${2:-}
@@ -178,6 +216,7 @@ build_binary() {
 	stage "Verify supplied FFmpeg"
 	ffmpeg_meta=$(inspect inventory "$target" ffmpeg "$ffmpeg")
 
+	stage "Prepare native toolchain"
 	tool_arch=x86_64
 	[[ "$arch" == x64 ]] || tool_arch=aarch64
 	case "$system" in
@@ -214,6 +253,7 @@ build_binary() {
 		rebuild_helpers=true
 		cleaned_platforms+="$platform "
 	fi
+	stage "Prepare native build directory"
 	rm -rf "$build_dir"
 	mkdir -p "$build_dir"
 	cp "$ffmpeg" "$build_dir/"
@@ -240,13 +280,17 @@ build_binary() {
 	chmod +x "$build_dir/$APP_NAME$ext"
 	stage "Verify native host"
 	inspect binary "$target" host "$build_dir/$APP_NAME$ext"
-	if [[ "$command" == build ]]; then inspect smoke "$target" "$build_dir"; fi
+	if [[ "$command" == build ]]; then
+		stage "Smoke-test native host"
+		inspect smoke "$target" "$build_dir"
+	fi
 }
 
 create_distribution() {
 	local build_dir="$BUILD_ROOT/$target"
 	local payload_dir="$build_dir" stage_dir=""
 
+	stage "Stage files for distribution $artifact"
 	mkdir -p "$output"
 
 	if [[ "$system" == win ]]; then
@@ -442,6 +486,15 @@ else
 	selected=("${selection:-$(detect_target)}")
 fi
 
+target=
+work=
+completed=0
+compiled=0
+stage_name=Preflight
+trap 'finish "$?"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 target_metadata=()
 missing_tools=()
 brew_formulas=()
@@ -452,9 +505,9 @@ if [[ "$command" != verify && ( ! -x node_modules/.bin/esbuild || ! -x node_modu
 	missing_npm=1
 fi
 checked_systems=' '
-for target in "${selected[@]}"; do
-	metadata=$(inspect target "$target")
-	target_metadata+=("$target $metadata")
+for name in "${selected[@]}"; do
+	metadata=$(inspect target "$name")
+	target_metadata+=("$name $metadata")
 	read -r _ _ system arch _ <<< "$metadata"
 	if [[ "$system" == win && "$command" != verify ]]; then
 		tool_arch=x86_64
@@ -514,16 +567,34 @@ fi
 
 log_info "CoApp $VERSION | $command ${selection:-${selected[0]}}"
 
-if [[ "$command" == dist && "$selection" == all ]]; then
-	initial_inputs=$(inspect fingerprint)
-fi
 if [[ "$command" != verify ]]; then
 	mkdir -p "$BUILD_ROOT"
 	work=$(mktemp -d "$BUILD_ROOT/.work.XXXXXX")
-	trap 'rm -rf "$work"' EXIT
-	trap 'exit 130' INT
-	trap 'exit 143' TERM
 	output="$work/dist"
+fi
+if [[ "$command" == dist && "$checked_systems" == *" win "* ]]; then
+	stage "Check NSIS UAC plugin"
+	if ! makensis -V1 "-DUAC_PROBE=$work/uac-probe.exe" - >&2 <<'NSIS'
+!include "UAC.nsh"
+RequestExecutionLevel user
+OutFile "${UAC_PROBE}"
+Section
+	UAC::_ 3
+SectionEnd
+NSIS
+	then
+		fail 'Install UAC.nsh and the matching UAC.dll for makensis. See README.md#native-build-requirements.'
+	fi
+fi
+
+if [[ "$command" == dist ]]; then
+	stage "Prepare distribution output"
+	if [[ "$selection" == all ]]; then
+		initial_inputs=$(inspect fingerprint)
+		rm -f "$BUILD_ROOT/release.sha256" "$DIST_DIR/CHECKSUMS.sha256"
+		if [[ "$clean_rebuild" == true ]]; then rm -rf "$DIST_DIR"; fi
+	fi
+	mkdir -p "$DIST_DIR"
 fi
 
 cleaned_platforms=' '
@@ -534,11 +605,24 @@ for metadata in "${target_metadata[@]}"; do
 	case "$command" in
 		verify) stage "Verify distribution $artifact"; inspect dist "$target" "$DIST_DIR" ;;
 		build) build_binary; status_line 32 "  [$target] Built build/$target/" ;;
-		dist) build_binary; create_distribution ;;
+		dist)
+			build_binary
+			compiled=$((compiled + 1))
+			create_distribution
+			stage "Retain verified distribution $artifact"
+			if [[ "$selection" != all ]]; then
+				rm -f "$BUILD_ROOT/release.sha256" "$DIST_DIR/CHECKSUMS.sha256"
+			fi
+			mv -f "$output/$artifact" "$DIST_DIR/"
+			status_line 32 "Verified distribution available at dist/$artifact"
+			;;
 	esac
+	completed=$((completed + 1))
 done
+target=
 
 if [[ "$command" == verify && "$selection" == all ]]; then
+	stage "Check release metadata"
 	if [[ -f "$BUILD_ROOT/release.sha256" ]]; then
 		inspect release "$DIST_DIR" "$BUILD_ROOT/release.sha256"
 		status_line 32 "Release record verified"
@@ -548,20 +632,13 @@ if [[ "$command" == verify && "$selection" == all ]]; then
 	fi
 fi
 
-if [[ "$command" == dist ]]; then
-	mkdir -p "$DIST_DIR"
-	if [[ "$selection" == all ]]; then
-		log_info "  [release] Generate checksums and seal release set"
-		cp "$RESOURCES_DIR/linux/install.sh" "$output/install.sh"
-		chmod +x "$output/install.sh"
-		inspect checksums "$output"
-		inspect seal "$output" "$work/release.sha256" "$initial_inputs"
-		mv -f "$output/"* "$DIST_DIR/"
-		mv -f "$work/release.sha256" "$BUILD_ROOT/release.sha256"
-		status_line 32 "Verified release set available in dist/"
-	else
-		mv -f "$output/$artifact" "$DIST_DIR/"
-		rm -f "$DIST_DIR/CHECKSUMS.sha256" "$BUILD_ROOT/release.sha256"
-		status_line 32 "Verified distribution available at dist/$artifact"
-	fi
+if [[ "$command" == dist && "$selection" == all ]]; then
+	stage "Generate checksums and seal release set"
+	cp "$RESOURCES_DIR/linux/install.sh" "$work/install.sh"
+	chmod +x "$work/install.sh"
+	mv -f "$work/install.sh" "$DIST_DIR/"
+	inspect checksums "$DIST_DIR"
+	inspect seal "$DIST_DIR" "$work/release.sha256" "$initial_inputs"
+	mv -f "$work/release.sha256" "$BUILD_ROOT/release.sha256"
+	status_line 32 "Verified release set available in dist/"
 fi
