@@ -7,6 +7,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { releaseFiles, statusLine } = require('./verify');
 
 // Configuration & Constants
 const VT_BASE_URL = 'https://www.virustotal.com/api/v3';
@@ -101,18 +102,12 @@ async function vtFetch(endpoint, options = {}) {
  * Triggers a fresh analysis with robust fallback
  */
 async function triggerAnalysis(downloadUrl, urlId) {
-	let analysisId = null;
-
 	// 1. Try re-analyze existing object first
 	try {
 		const reanalyzeResp = await vtFetch(`/urls/${urlId}/analyse`, { method: 'POST' });
 		if (reanalyzeResp.ok) {
 			const data = await reanalyzeResp.json();
-			analysisId = data.data?.id;
-			if (analysisId) {
-				console.log(`  reanalyze: OK -> analysis_id=${analysisId}`);
-				return analysisId;
-			}
+			if (data.data?.id) return true;
 		}
 	} catch (err) {
 		// Silently continue to fallback on throw
@@ -129,11 +124,7 @@ async function triggerAnalysis(downloadUrl, urlId) {
 		});
 		if (scanResp.ok) {
 			const data = await scanResp.json();
-			analysisId = data.data?.id;
-			if (analysisId) {
-				console.log(`  scan: OK -> analysis_id=${analysisId}`);
-				return analysisId;
-			}
+			if (data.data?.id) return true;
 		} else {
 			const errBody = await scanResp.text();
 			console.warn(`  [WARN] Fallback scan failed: ${scanResp.status} ${errBody.slice(0, 100)}`);
@@ -142,7 +133,7 @@ async function triggerAnalysis(downloadUrl, urlId) {
 		console.warn(`  [WARN] Analysis trigger fallback error: ${err.message}`);
 	}
 
-	return null;
+	return false;
 }
 
 /**
@@ -151,35 +142,34 @@ async function triggerAnalysis(downloadUrl, urlId) {
 async function processArtifact(filename, repo) {
 	const downloadUrl = `https://github.com/${repo}/releases/latest/download/${filename}`;
 	const urlId = computeUrlId(downloadUrl);
-	console.log(`VT: ${filename}`);
-	console.log(`  url: ${downloadUrl}`);
-	console.log(`  id:  ${urlId}`);
+	const reportUrl = `https://www.virustotal.com/gui/url/${urlId}`;
 
-	// 1. Trigger fresh analysis
-	await triggerAnalysis(downloadUrl, urlId);
+	if (!await triggerAnalysis(downloadUrl, urlId)) {
+		statusLine(process.stderr, 33, `  [WARN] ${filename} · Could not request a URL rescan`);
+	}
 
-	// 2. Fetch report
+	// This endpoint returns the last saved report while the requested rescan runs.
 	try {
 		const reportResp = await vtFetch(`/urls/${urlId}`);
-		if (reportResp.ok) {
-			const data = await reportResp.json();
-			const attr = data.data?.attributes || {};
-			const stats = attr.last_analysis_stats || {};
-			const lastDate = attr.last_analysis_date 
-				? new Date(attr.last_analysis_date * 1000).toISOString() 
-				: 'n/a';
-
-			console.log(`  last_analysis: ${lastDate}`);
-			console.log(`  stats: malicious=${stats.malicious ?? 0} suspicious=${stats.suspicious ?? 0} harmless=${stats.harmless ?? 0} undetected=${stats.undetected ?? 0} timeout=${stats.timeout ?? 0}`);
-			console.log(`  gui: https://www.virustotal.com/gui/url/${urlId}`);
-			return true;
-		} else {
-			console.error(`  [ERROR] Failed to fetch report: ${reportResp.status}`);
-			return false;
+		if (!reportResp.ok) throw new Error(`HTTP ${reportResp.status}`);
+		const data = await reportResp.json();
+		const attr = data.data?.attributes;
+		const { malicious, suspicious } = attr?.last_analysis_stats || {};
+		if (malicious > 0 || suspicious > 0) {
+			const verdict = malicious > 0 ? 'malicious' : 'suspicious';
+			const lastDate = attr.last_analysis_date ? new Date(attr.last_analysis_date * 1000).toISOString() : 'unknown date';
+			statusLine(process.stdout, malicious > 0 ? 31 : 33, `  [${verdict.toUpperCase()}] ${filename} · ${malicious ?? '?'} malicious, ${suspicious ?? '?'} suspicious · Last report ${lastDate}`);
+			console.log(`    ${reportUrl}`);
+			return verdict;
 		}
+		if (malicious === 0 && suspicious === 0 && attr.last_analysis_date) return 'unflagged';
+
+		statusLine(process.stdout, 33, `  [NO VERDICT] ${filename} · No completed URL report available`);
+		console.log(`    ${reportUrl}`);
+		return 'unavailable';
 	} catch (err) {
-		console.error(`  [ERROR] report fetch error: ${err.message}`);
-		return false;
+		statusLine(process.stderr, 31, `  [REPORT FAILED] ${filename} · ${err.message}`);
+		return 'failed';
 	}
 }
 
@@ -189,7 +179,6 @@ async function main() {
 		process.exit(1);
 	}
 
-	const { releaseFiles } = require('./verify');
 	const repo = process.env.RELEASE_REPO || 'suwot/mvd-coapp';
 	const files = releaseFiles.filter(file => file !== 'install.sh' && fs.existsSync(path.join(DIST_DIR, file)));
 
@@ -198,25 +187,15 @@ async function main() {
 		process.exit(0);
 	}
 
-	console.log(`[INFO] Starting VirusTotal scan for ${files.length} artifacts...`);
-  
-	let successCount = 0;
-	let failCount = 0;
+	console.log(`VirusTotal · Requesting URL rescans for ${files.length} assets and checking the last saved reports`);
+	const counts = { unflagged: 0, malicious: 0, suspicious: 0, unavailable: 0, failed: 0 };
 
 	for (const file of files) {
-		const success = await processArtifact(file, repo);
-		if (success) successCount++;
-		else if (success === false) failCount++;
-		console.log(''); // spacer
+		counts[await processArtifact(file, repo)]++;
 	}
 
-	console.log(`[INFO] Scan complete. ${successCount} processed, ${failCount} failed.`);
-  
-	if (failCount > 0 && successCount === 0) {
-		process.exit(3); // Serious failures
-	}
-  
-	process.exit(0);
+	console.log(`VirusTotal · ${counts.unflagged} unflagged, ${counts.malicious} malicious, ${counts.suspicious} suspicious, ${counts.unavailable} without verdict, ${counts.failed} failed`);
+	if (counts.failed === files.length) process.exitCode = 3;
 }
 
 main().catch(err => {

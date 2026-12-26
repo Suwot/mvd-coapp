@@ -342,7 +342,7 @@ Publish the release:
 ./build-coapp.sh publish
 ```
 
-Publication requires an authenticated GitHub CLI (`gh`), committed source code and a valid full release record. Existing assets for the same version can be replaced.
+Publication requires an authenticated GitHub CLI (`gh`), committed source code and a valid full release record. The upload log shows each asset's name and size as its transfer starts. Existing assets for the same version can be replaced.
 
 Run `dist all` again after a partial run or when relevant inputs or release artifacts change. Building individual distributions also invalidates the release record. Packages from separate invocations cannot be combined into a publishable release.
 
@@ -356,6 +356,8 @@ Run `dist all` again after a partial run or when relevant inputs or release arti
 | `SCAN_ON_PUBLISH` | Scan release URLs after publication. Default: `1`. Set to `0` to disable. |
 
 Variables can be supplied through the environment or a local `.env` file.
+
+After upload, VirusTotal is asked to rescan the public download URLs. The output highlights flags and missing reports from the last saved URL results, which may predate the upload.
 
 VirusTotal scanning can also be invoked independently:
 

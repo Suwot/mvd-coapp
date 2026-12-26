@@ -414,7 +414,7 @@ publish_release() {
 	local repo="${RELEASE_REPO:-$(gh repo view --json nameWithOwner --jq .nameWithOwner)}"
 	local tag="v$VERSION"
 	local assets=("$DIST_DIR/install.sh" "$DIST_DIR/CHECKSUMS.sha256")
-	local name metadata
+	local name metadata asset bytes index=0
 	for name in $all_targets; do
 		metadata=$(inspect target "$name")
 		assets+=("$DIST_DIR/${metadata##* }")
@@ -422,7 +422,13 @@ publish_release() {
 	if ! gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
 		gh release create "$tag" --target "$(git rev-parse HEAD)" --repo "$repo" --title "CoApp $tag" --generate-notes
 	fi
-	gh release upload "$tag" --repo "$repo" --clobber "${assets[@]}"
+	for asset in "${assets[@]}"; do
+		index=$((index + 1))
+		bytes=$(wc -c < "$asset")
+		status_line 36 "  [$index/${#assets[@]}] Uploading ${asset##*/} ($((bytes)) bytes)"
+		gh release upload "$tag" --repo "$repo" --clobber "$asset" >/dev/null
+	done
+	status_line 32 "Successfully uploaded ${#assets[@]} assets to $tag"
 	if [[ "${SCAN_ON_PUBLISH:-1}" == 1 ]]; then
 		if [[ -n "${VT_API_KEY:-}" ]]; then
 			RELEASE_REPO="$repo" node "$ROOT_DIR/scripts/vt-scan.js" --dist "$DIST_DIR"

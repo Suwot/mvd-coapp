@@ -373,7 +373,7 @@ async function main([command, name, file, extra]) {
 	}
 }
 
-module.exports = { targetInfo, checkMacLoads, checkWindows, checkLinux, releaseDigest, releaseFiles };
+module.exports = { statusLine, targetInfo, checkMacLoads, checkWindows, checkLinux, releaseDigest, releaseFiles };
 
 if (require.main === module) {
 	main(process.argv.slice(2)).catch(error => {
