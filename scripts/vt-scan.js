@@ -190,7 +190,8 @@ async function main() {
 	console.log(`VirusTotal · Requesting URL rescans for ${files.length} assets and checking the last saved reports`);
 	const counts = { unflagged: 0, malicious: 0, suspicious: 0, unavailable: 0, failed: 0 };
 
-	for (const file of files) {
+	for (const [index, file] of files.entries()) {
+		statusLine(process.stdout, 36, `  [${index + 1}/${files.length}] Checking ${file}`);
 		counts[await processArtifact(file, repo)]++;
 	}
 

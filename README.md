@@ -357,7 +357,7 @@ Run `dist all` again after a partial run or when relevant inputs or release arti
 
 Variables can be supplied through the environment or a local `.env` file.
 
-After upload, VirusTotal is asked to rescan the public download URLs. The output highlights flags and missing reports from the last saved URL results, which may predate the upload.
+After upload, VirusTotal is asked to rescan the public download URLs. The scan lists each asset as its check starts and highlights flags and missing reports from the last saved URL results, which may predate the upload.
 
 VirusTotal scanning can also be invoked independently:
 
