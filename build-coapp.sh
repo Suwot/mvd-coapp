@@ -142,7 +142,6 @@ build_helper() {
 	local cache="$BIN_DIR/$platform/$helper$ext"
 	local output="$work/$target-$helper$ext"
 	local key resource description resource_template=""
-	if [[ "$rebuild_helpers" == true ]]; then rm -f -- "$cache" "$cache.key"; fi
 	local flags=(-O2 -ffunction-sections -fdata-sections)
 	[[ "$system" == mac ]] || flags+=(-Wl,--gc-sections -Wl,--as-needed)
 	if [[ "$system" == win ]]; then
@@ -211,7 +210,6 @@ build_binary() {
 	local build_dir="$BUILD_ROOT/$target"
 	local bundled_dir="$work/bundled-$target"
 	local cxx windres toolchain tool_arch mac_sdk linux_image docker_platform ffmpeg_meta diskspace_meta fileui_meta=null
-	local rebuild_helpers=false
 	local -a opts=(--bundle --platform=node --minify) pkg_opts=(--target "$pkg_target")
 	stage "Verify supplied FFmpeg"
 	ffmpeg_meta=$(inspect inventory "$target" ffmpeg "$ffmpeg")
@@ -248,11 +246,6 @@ build_binary() {
 		;;
 	esac
 
-	if [[ "$clean_rebuild" == true && "$cleaned_platforms" != *" $platform "* ]]; then
-		stage "Clean helper cache for $platform"
-		rebuild_helpers=true
-		cleaned_platforms+="$platform "
-	fi
 	stage "Prepare native build directory"
 	rm -rf "$build_dir"
 	mkdir -p "$build_dir"
@@ -496,10 +489,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 target_metadata=()
+clean_ffmpeg_inputs=()
+clean_platforms=' '
 missing_tools=()
 brew_formulas=()
 host_os=$(uname -s)
 check_prerequisite file
+if [[ "$clean_rebuild" == true ]]; then check_prerequisite find; fi
 missing_npm=
 if [[ "$command" != verify && ( ! -x node_modules/.bin/esbuild || ! -x node_modules/.bin/pkg ) ]]; then
 	missing_npm=1
@@ -508,7 +504,14 @@ checked_systems=' '
 for name in "${selected[@]}"; do
 	metadata=$(inspect target "$name")
 	target_metadata+=("$name $metadata")
-	read -r _ _ system arch _ <<< "$metadata"
+	read -r _ platform system arch _ <<< "$metadata"
+	if [[ "$clean_rebuild" == true && "$clean_platforms" != *" $platform "* ]]; then
+		ffmpeg="$BIN_DIR/$platform/ffmpeg"
+		[[ "$system" != win ]] || ffmpeg+=.exe
+		[[ -f "$ffmpeg" ]] || fail "Missing supplied FFmpeg: bin/$platform/${ffmpeg##*/}"
+		clean_ffmpeg_inputs+=("$ffmpeg")
+		clean_platforms+="$platform "
+	fi
 	if [[ "$system" == win && "$command" != verify ]]; then
 		tool_arch=x86_64
 		[[ "$arch" != arm64 ]] || tool_arch=aarch64
@@ -567,13 +570,9 @@ fi
 
 log_info "CoApp $VERSION | $command ${selection:-${selected[0]}}"
 
-if [[ "$command" != verify ]]; then
-	mkdir -p "$BUILD_ROOT"
-	work=$(mktemp -d "$BUILD_ROOT/.work.XXXXXX")
-	output="$work/dist"
-fi
 if [[ "$command" == dist && "$checked_systems" == *" win "* ]]; then
 	stage "Check NSIS UAC plugin"
+	work=$(mktemp -d "${TMPDIR:-/tmp}/mvdcoapp-uac.XXXXXX")
 	if ! makensis -V1 "-DUAC_PROBE=$work/uac-probe.exe" - >&2 <<'NSIS'
 !include "UAC.nsh"
 RequestExecutionLevel user
@@ -585,19 +584,42 @@ NSIS
 	then
 		fail 'Install UAC.nsh and the matching UAC.dll for makensis. See README.md#native-build-requirements.'
 	fi
+	rm -rf "$work"
+	work=
+fi
+
+if [[ "$command" == dist && "$selection" == all ]]; then
+	stage "Fingerprint release inputs"
+	initial_inputs=$(inspect fingerprint)
+fi
+
+if [[ "$clean_rebuild" == true ]]; then
+	stage "Clean distribution, build and platform outputs"
+	if [[ "$selection" == all ]]; then
+		rm -rf "$DIST_DIR" "$BUILD_ROOT"
+	else
+		read -r name _ _ _ _ _ _ artifact <<< "${target_metadata[0]}"
+		rm -f "$BUILD_ROOT/release.sha256" "$DIST_DIR/CHECKSUMS.sha256" "$DIST_DIR/$artifact"
+		rm -rf "$BUILD_ROOT/${name:?}"
+	fi
+	for ffmpeg in "${clean_ffmpeg_inputs[@]}"; do
+		find "${ffmpeg%/*}" -mindepth 1 -maxdepth 1 ! -name "${ffmpeg##*/}" -exec rm -rf -- {} +
+	done
+elif [[ "$command" == dist && "$selection" == all ]]; then
+	rm -f "$BUILD_ROOT/release.sha256" "$DIST_DIR/CHECKSUMS.sha256"
 fi
 
 if [[ "$command" == dist ]]; then
 	stage "Prepare distribution output"
-	if [[ "$selection" == all ]]; then
-		initial_inputs=$(inspect fingerprint)
-		rm -f "$BUILD_ROOT/release.sha256" "$DIST_DIR/CHECKSUMS.sha256"
-		if [[ "$clean_rebuild" == true ]]; then rm -rf "$DIST_DIR"; fi
-	fi
 	mkdir -p "$DIST_DIR"
 fi
 
-cleaned_platforms=' '
+if [[ "$command" != verify ]]; then
+	mkdir -p "$BUILD_ROOT"
+	work=$(mktemp -d "$BUILD_ROOT/.work.XXXXXX")
+	output="$work/dist"
+fi
+
 for metadata in "${target_metadata[@]}"; do
 	read -r target pkg_target platform system arch baseline helper_baseline artifact <<< "$metadata"
 	ext=
@@ -610,7 +632,7 @@ for metadata in "${target_metadata[@]}"; do
 			compiled=$((compiled + 1))
 			create_distribution
 			stage "Retain verified distribution $artifact"
-			if [[ "$selection" != all ]]; then
+			if [[ "$selection" != all && "$clean_rebuild" == false ]]; then
 				rm -f "$BUILD_ROOT/release.sha256" "$DIST_DIR/CHECKSUMS.sha256"
 			fi
 			mv -f "$output/$artifact" "$DIST_DIR/"

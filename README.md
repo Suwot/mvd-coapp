@@ -251,7 +251,12 @@ For example, to build a Windows x64 installer:
 
 Native executables are written to `build/<target>/`, and distribution packages to `dist/`.
 
-For an occasional clean helper rebuild, append `--clean` to `build` or `dist`. This clears the selected platforms’ helper binaries and cache fingerprints once per platform, then rebuilds the selected targets’ normal output directories. Supplied FFmpeg binaries are preserved. `dist all --clean` also clears `dist/` after preflight. From the parent workspace, use `npm run dist:all -- --clean`.
+`build` and `dist` use the same `--clean` rules after preflight:
+
+- With `all`, remove `build/`, `dist/`, and all contents of each configured `bin/<platform>/` directory except the supplied `ffmpeg` binary (`ffmpeg.exe` on Windows).
+- With a single target, remove its `build/<target>/` directory, its package for the current version in `dist/`, and the release record and checksums. Clear that target’s shared `bin/<platform>/` directory, preserving the supplied FFmpeg binary. Other targets’ builds and packages are kept.
+
+The build recompiles helpers once per selected platform. Use `dist` to recreate packages. From the parent workspace, use `npm run build:all -- --clean`, `npm run dist:all -- --clean`, or the corresponding single-target script, such as `npm run build:win-x64 -- --clean`.
 
 Targets run sequentially after preflight. The final summary shows which targets completed, which stage failed or was interrupted, and which targets were skipped. For `dist`, it reports native builds and retained verified packages separately.
 
